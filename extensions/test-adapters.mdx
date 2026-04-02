@@ -1,0 +1,329 @@
+---
+title: "Test Adapters"
+description: "Build a custom test adapter to teach VSTest how to discover and run tests for any framework or file format."
+keywords: ["test adapter", "ITestDiscoverer", "ITestExecutor", "test framework", "custom adapter"]
+---
+
+A test adapter is a VSTest extension that bridges the gap between the test platform and a specific test framework. When VSTest needs to discover or run tests, it delegates to an adapter that understands the framework's conventions — how tests are defined, how to execute them, and how to report results back.
+
+You write a test adapter when you want to:
+
+- Support a test framework not already covered by MSTest, xUnit, or NUnit adapters
+- Run tests stored in a non-.NET format (XML files, scripts, binaries)
+- Apply custom discovery or execution logic on top of an existing framework
+
+## How adapters are loaded
+
+VSTest discovers adapter assemblies through five mechanisms, checked in order:
+
+| Mechanism | Description |
+|-----------|-------------|
+| `/testadapterpath` CLI switch | Points VSTest at a directory containing `*.TestAdapter.dll` files |
+| `TestAdaptersPaths` in runsettings | Semicolon-separated list of paths, supports absolute, relative, and env var paths |
+| NuGet package reference | In Visual Studio, NuGet packages that include `*.TestAdapter.dll` are picked up automatically |
+| VSIX extension | A `.vsix` with an asset type of `UnitTestExtension` (use `/usevsixextensions:true` on CLI) |
+| Extensions folder | Assemblies placed next to `vstest.console.exe` in the `Extensions` folder are always probed |
+
+<Note>
+Your adapter assembly **must** end in `.TestAdapter.dll` (for example, `Xml.TestAdapter.dll`). VSTest uses this suffix as an optimization to skip irrelevant assemblies during the probe phase. Assemblies that don't match this pattern are ignored.
+</Note>
+
+### CLI example
+
+```bash
+vstest.console.exe Tests.dll /testadapterpath:"C:\Adapters\"
+```
+
+### Runsettings example
+
+```xml
+<RunSettings>
+  <RunConfiguration>
+    <TestAdaptersPaths>C:\Adapters;Adapters;%temp%\Adapters</TestAdaptersPaths>
+  </RunConfiguration>
+</RunSettings>
+```
+
+Paths can be absolute (`C:\Adapters`), relative to the working directory (`Adapters`), or use environment variables (`%temp%\Adapters`).
+
+## Core interfaces
+
+An adapter implements two interfaces: `ITestDiscoverer` for finding tests, and `ITestExecutor` for running them.
+
+### ITestDiscoverer
+
+```csharp
+// Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter
+public interface ITestDiscoverer
+{
+    /// <summary>
+    /// Discovers the tests available from the provided source.
+    /// </summary>
+    /// <param name="sources">Collection of test containers.</param>
+    /// <param name="discoveryContext">Context in which discovery is being performed.</param>
+    /// <param name="logger">Logger used to log messages.</param>
+    /// <param name="discoverySink">Used to send testcases and discovery related events back to Discoverer manager.</param>
+    void DiscoverTests(
+        IEnumerable<string> sources,
+        IDiscoveryContext discoveryContext,
+        IMessageLogger logger,
+        ITestCaseDiscoverySink discoverySink);
+}
+```
+
+VSTest calls `DiscoverTests` for each adapter during a discovery pass. Your implementation iterates over the `sources` (paths to test containers), finds test cases, and reports each one back via `discoverySink.SendTestCase(testCase)`.
+
+Each `TestCase` you create must have an `ExecutorUri` property set to the URI of the `ITestExecutor` that can run it — this is how VSTest routes test cases to the right executor without re-probing.
+
+### ITestExecutor
+
+```csharp
+// Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter
+public interface ITestExecutor
+{
+    /// <summary>
+    /// Runs only the tests specified by parameter 'tests'.
+    /// </summary>
+    /// <param name="tests">Tests to be run.</param>
+    /// <param name="runContext">Context to use when executing the tests.</param>
+    /// <param name="frameworkHandle">Handle to the framework to record results and to do framework operations.</param>
+    void RunTests(IEnumerable<TestCase>? tests, IRunContext? runContext, IFrameworkHandle? frameworkHandle);
+
+    /// <summary>
+    /// Runs 'all' the tests present in the specified 'sources'.
+    /// </summary>
+    /// <param name="sources">Path to test container files to look for tests in.</param>
+    /// <param name="runContext">Context to use when executing the tests.</param>
+    /// <param name="frameworkHandle">Handle to the framework to record results and to do framework operations.</param>
+    void RunTests(IEnumerable<string>? sources, IRunContext? runContext, IFrameworkHandle? frameworkHandle);
+
+    /// <summary>
+    /// Cancel the execution of the tests.
+    /// </summary>
+    void Cancel();
+}
+```
+
+`RunTests(IEnumerable<TestCase>)` is called in VS IDE "Run Selected Tests" scenarios where discovery has already run and test cases are known. `RunTests(IEnumerable<string>)` is called in CLI and "Run All" scenarios where VSTest only has container paths.
+
+Use `frameworkHandle` to report results:
+
+```csharp
+frameworkHandle.RecordStart(testCase);          // Notify data collectors a test is starting
+frameworkHandle.RecordResult(testResult);       // Send the test outcome and any messages
+frameworkHandle.RecordEnd(testCase, outcome);   // Notify data collectors a test has ended
+frameworkHandle.RecordAttachments(attachments); // Attach files (logs, screenshots, etc.)
+```
+
+When `Cancel()` is called, stop execution and release resources. Any result sent after cancellation throws `TestCanceledException`.
+
+## Writing an adapter
+
+The following example shows a complete adapter for XML-based tests (from RFC 0004).
+
+<Steps>
+  <Step title="Create a class library project">
+    Create a new .NET class library and add a NuGet reference to `Microsoft.TestPlatform.ObjectModel`.
+
+    ```xml
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.*" />
+    ```
+
+    Name the output assembly with the `.TestAdapter.dll` suffix, for example `Xml.TestAdapter.dll`.
+  </Step>
+
+  <Step title="Implement ITestDiscoverer">
+    Decorate your discoverer with `[FileExtension]` to tell VSTest which file types it handles, and `[DefaultExecutorUri]` to link it to the executor:
+
+    ```csharp
+    using Microsoft.VisualStudio.TestPlatform.ObjectModel;
+    using Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter;
+    using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
+
+    [FileExtension(".xml")]
+    [DefaultExecutorUri("executor://XmlTestExecutor")]
+    public class XmlTestDiscoverer : ITestDiscoverer
+    {
+        public void DiscoverTests(
+            IEnumerable<string> sources,
+            IDiscoveryContext discoveryContext,
+            IMessageLogger logger,
+            ITestCaseDiscoverySink discoverySink)
+        {
+            foreach (var source in sources)
+            {
+                // Parse the XML file and build TestCase objects
+                foreach (TestCase test in ParseTestsFromXml(source))
+                {
+                    discoverySink.SendTestCase(test);
+                }
+            }
+        }
+    }
+    ```
+
+    If you omit `[FileExtension]`, VSTest will call your discoverer for every file type — which is slower and usually not what you want.
+  </Step>
+
+  <Step title="Implement ITestExecutor">
+    Decorate the executor with `[ExtensionUri]` using the same URI string as `[DefaultExecutorUri]` on the discoverer:
+
+    ```csharp
+    [ExtensionUri("executor://XmlTestExecutor")]
+    public class XmlTestExecutor : ITestExecutor
+    {
+        private bool _cancelled;
+
+        public void RunTests(
+            IEnumerable<TestCase>? tests,
+            IRunContext? runContext,
+            IFrameworkHandle? frameworkHandle)
+        {
+            _cancelled = false;
+            foreach (var test in tests ?? Enumerable.Empty<TestCase>())
+            {
+                if (_cancelled) break;
+
+                frameworkHandle?.RecordStart(test);
+                var result = ExecuteXmlTest(test);
+                frameworkHandle?.RecordResult(result);
+                frameworkHandle?.RecordEnd(test, result.Outcome);
+            }
+        }
+
+        public void RunTests(
+            IEnumerable<string>? sources,
+            IRunContext? runContext,
+            IFrameworkHandle? frameworkHandle)
+        {
+            _cancelled = false;
+            foreach (var source in sources ?? Enumerable.Empty<string>())
+            {
+                if (_cancelled) break;
+
+                // Discover and run all tests in this source
+                foreach (var test in ParseTestsFromXml(source))
+                {
+                    frameworkHandle?.RecordStart(test);
+                    var result = ExecuteXmlTest(test);
+                    frameworkHandle?.RecordResult(result);
+                    frameworkHandle?.RecordEnd(test, result.Outcome);
+                }
+            }
+        }
+
+        public void Cancel() => _cancelled = true;
+    }
+    ```
+  </Step>
+
+  <Step title="Ship and register">
+    Package your adapter as a NuGet package and ensure the assembly lands in the test project's output directory, or point VSTest at it with `/testadapterpath`.
+  </Step>
+</Steps>
+
+## Filtering
+
+When running tests from the CLI with a filter expression (e.g., `--filter "Priority=1"`), VSTest passes the filter through `IRunContext.GetTestCaseFilter`. Your adapter should respect this to avoid running tests that have been filtered out:
+
+```csharp
+// Register the custom properties your adapter supports filtering on
+static readonly TestProperty PriorityProperty = TestProperty.Register(
+    "XmlAdapter.Priority", "Priority", typeof(int),
+    TestPropertyAttributes.Hidden, typeof(TestCase));
+
+Dictionary<string, TestProperty> supportedProperties =
+    new Dictionary<string, TestProperty>(StringComparer.OrdinalIgnoreCase)
+    {
+        [PriorityProperty.Label] = PriorityProperty
+    };
+
+// Inside RunTests — get the filter expression from the run context
+var filterExpression = runContext?.GetTestCaseFilter(
+    supportedProperties.Keys,
+    (propertyName) =>
+    {
+        supportedProperties.TryGetValue(propertyName, out var prop);
+        return prop;
+    });
+
+// For each test case, check if it passes the filter
+foreach (var test in allTests)
+{
+    bool filtered = filterExpression != null &&
+        !filterExpression.MatchTestCase(test, (propertyName) =>
+        {
+            supportedProperties.TryGetValue(propertyName, out var prop);
+            return prop != null ? test.GetPropertyValue(prop) : null;
+        });
+
+    if (filtered) continue;
+
+    // Run the test...
+}
+```
+
+`GetTestCaseFilter` returns `null` when no filter is active, so the `null` check lets all tests through in that case.
+
+## Adapter-specific settings
+
+Your adapter can read custom settings from a runsettings file by implementing `ISettingsProvider`:
+
+```csharp
+// Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter
+public interface ISettingsProvider
+{
+    /// <summary>
+    /// Load the settings from the reader.
+    /// </summary>
+    /// <param name="reader">Reader to load the settings from.</param>
+    void Load(XmlReader reader);
+}
+```
+
+Decorate your settings provider with `[SettingsName]` using the XML element name it should handle:
+
+```csharp
+[SettingsName("XmlAdapter")]
+public class XmlAdapterSettingsProvider : ISettingsProvider
+{
+    public int TraceLevel { get; private set; }
+    public bool ShouldPublishDataToFile { get; private set; }
+
+    public void Load(XmlReader reader)
+    {
+        reader.Read(); // move past the <XmlAdapter> element
+        while (reader.Read())
+        {
+            if (reader.NodeType == XmlNodeType.Element)
+            {
+                switch (reader.Name)
+                {
+                    case "TraceLevel":
+                        TraceLevel = int.Parse(reader.ReadElementContentAsString());
+                        break;
+                    case "ShouldPublishDataToFile":
+                        ShouldPublishDataToFile = bool.Parse(reader.ReadElementContentAsString());
+                        break;
+                }
+            }
+        }
+    }
+}
+```
+
+VSTest calls `Load` before discovery or execution whenever it finds a matching element in the runsettings. The corresponding runsettings XML looks like:
+
+```xml
+<RunSettings>
+  <RunConfiguration>
+    <TargetPlatform>x86</TargetPlatform>
+  </RunConfiguration>
+  <XmlAdapter>
+    <TraceLevel>4</TraceLevel>
+    <ShouldPublishDataToFile>true</ShouldPublishDataToFile>
+  </XmlAdapter>
+</RunSettings>
+```
+
+VSTest extracts just the `<XmlAdapter>` sub-tree and passes it to your `Load` method.

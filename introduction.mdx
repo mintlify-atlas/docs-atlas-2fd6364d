@@ -1,0 +1,70 @@
+---
+title: "VSTest Documentation"
+description: "The open, extensible test platform powering Visual Studio Test Explorer, dotnet test, and Azure DevOps."
+---
+
+## Welcome to VSTest
+
+VSTest is the Visual Studio Test Platform — an open-source, extensible engine that runs tests across .NET projects. It powers `dotnet test`, Visual Studio Test Explorer, and Azure DevOps test tasks, providing a unified runtime for test discovery, execution, data collection, and result reporting.
+
+Whether you're running a quick local test with MSTest or instrumenting a CI pipeline with code coverage and crash dumps, VSTest is the engine underneath.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Run your first tests with VSTest in minutes
+  </Card>
+  <Card title="Running Tests" icon="play" href="/running-tests">
+    Use vstest.console and dotnet test effectively
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration/runsettings">
+    Configure test runs with runsettings files
+  </Card>
+  <Card title="Extensions" icon="puzzle-piece" href="/extensions/test-adapters">
+    Build custom adapters, data collectors, and loggers
+  </Card>
+</CardGroup>
+
+## What is VSTest?
+
+VSTest is a multi-process test platform with four cooperating components:
+
+- **Client** — Your IDE or CLI (Visual Studio, `dotnet test`, Azure DevOps)
+- **Runner** — `vstest.console.exe` orchestrates test discovery and execution
+- **Testhost** — Loads and runs your test assemblies via the appropriate framework adapter
+- **Datacollector** — Observes test execution to collect coverage, dumps, and diagnostics
+
+This separation means your tests run in an isolated process, your IDE stays responsive, and data collectors can monitor without interfering with test results.
+
+## Key capabilities
+
+<CardGroup cols={2}>
+  <Card title="Pluggable adapters" icon="plug" href="/extensions/test-adapters">
+    MSTest, xUnit, NUnit, and any custom framework via the ITestDiscoverer / ITestExecutor interfaces
+  </Card>
+  <Card title="Data collection" icon="chart-bar" href="/extensions/data-collectors">
+    Code coverage, blame crash dumps, event logs, and custom collectors
+  </Card>
+  <Card title="Test filtering" icon="filter" href="/configuration/test-filters">
+    Run a targeted subset using name, category, priority, or custom properties
+  </Card>
+  <Card title="Parallel execution" icon="bolt" href="/configuration/runsettings">
+    Scale across CPU cores with configurable parallelism
+  </Card>
+  <Card title="Rich reporting" icon="file-lines" href="/extensions/test-loggers">
+    TRX, HTML, Console, and third-party CI loggers for GitHub Actions, Azure Pipelines, and more
+  </Card>
+  <Card title="Translation Layer" icon="layer-group" href="/architecture/translation-layer">
+    Embed test execution programmatically in your own IDE or tool
+  </Card>
+</CardGroup>
+
+## Architecture overview
+
+<CardGroup cols={2}>
+  <Card title="Platform architecture" icon="sitemap" href="/architecture/overview">
+    Understand the multi-process design and workflows
+  </Card>
+  <Card title="Communication protocol" icon="network-wired" href="/architecture/communication-protocol">
+    JSON messages over TCP powering the component handshake
+  </Card>
+</CardGroup>

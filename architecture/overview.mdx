@@ -1,0 +1,108 @@
+---
+title: "Platform Architecture"
+description: "How VSTest's multi-process design works: the four cooperating processes, their responsibilities, and the workflows they support."
+keywords: ["vstest", "architecture", "testhost", "runner", "datacollector", "multi-process"]
+---
+
+VSTest is not a single executable — it is a set of cooperating processes that communicate over TCP using JSON-serialized messages. This document explains the four-process model, the workflows it supports, and the process-isolation guarantees that make it reliable across different runtimes and architectures.
+
+## The four processes
+
+Every test operation involves up to four processes:
+
+| Process | Role |
+|---|---|
+| **Client** | Your IDE or CLI. Initiates requests and presents results to the user. |
+| **Runner** (`vstest.console.exe`) | Orchestrates one or more testhosts, aggregates results, and responds to the client. |
+| **Testhost** (`testhost.exe`) | Loads the test assembly and executes tests via a test adapter. Reports results back to the runner. |
+| **Datacollector** (`datacollector.exe`) | Observes testhost lifecycle events and collects attachments (coverage, crash dumps, etc.). |
+
+<Note>
+A graphical client (such as Visual Studio Test Explorer) is not part of VSTest itself. VSTest provides the engine; clients build on top of it.
+</Note>
+
+## Basic test run flow
+
+The following diagram shows a simplified single-test run from end to end:
+
+```mermaid
+sequenceDiagram
+%% autonumber
+participant c as Client<br>(Visual Studio)
+participant r as Runner<br>(vstest.console.exe)
+participant t as Testhost<br>(testhost.exe)
+participant d as Datacollector<br>(datacollector.exe)
+c->>+r:  Run test A
+r->>d:   Process start
+r->>t:   Process start
+r->>+t:  Run test A
+t-->>+d:  Test A started
+t->>t:   TestFramework<br>run test A
+t-->>+d:  Test A finished
+t-->>r:  Test A finished
+r-->>c:  Test A finished
+t->>-r:  Test run completed
+t-->>r:  Process exit
+d-->>r:  Process exit
+r->>-c:  Test run completed
+```
+
+The runner and testhost communicate over a TCP socket using the [communication protocol](/architecture/communication-protocol). The datacollector connects to the same runner and receives events forwarded by the testhost through the runner.
+
+## Workflows
+
+VSTest supports five distinct top-level workflows:
+
+### Discovery
+
+Discovers tests in one or more test sources (typically `.dll` files) without executing them. The runner starts a testhost per source (or group of compatible sources), the testhost loads adapters and enumerates test cases, then returns them in batches. Datacollectors are not used during discovery.
+
+### Run
+
+Executes tests. Has four modes determined by two axes:
+
+- **Sources vs. discovered tests** — run everything in a `.dll`, or run a specific list of `TestCase` objects returned from a prior discovery.
+- **Default testhost launcher vs. custom launcher** — the custom launcher path is used for debugging, and adds the `AttachDebugger` message exchange to the workflow.
+
+The four corresponding message types are:
+- `TestExecution.RunAllWithDefaultHost`
+- `TestExecution.RunSelectedWithDefaultHost`
+- `TestExecution.GetTestRunnerProcessStartInfoForRunAll`
+- `TestExecution.GetTestRunnerProcessStartInfoForRunSelected`
+
+### Session
+
+Pre-starts the runner process and keeps it alive waiting for requests. Visual Studio uses this to reduce latency when the user clicks a test — the runner is already running before any work arrives.
+
+<Warning>
+Do not confuse Session with TestSession. Session pre-starts the **runner**. TestSession pre-starts **testhosts**.
+</Warning>
+
+### TestSession
+
+Pre-starts a set of testhosts for given test sources so they are ready to run without the cold-start overhead of process launch and assembly loading. The `TestSessionInfo` object returned from `StartTestSession` can be passed to subsequent `DiscoverTests` and `RunTests` calls.
+
+### AttachmentProcessing
+
+Post-processes a set of attachments collected during a previous run — for example, merging multiple code coverage files into a single report.
+
+## Process isolation model
+
+The runner intentionally does not load test assemblies. Tests execute in a separate **testhost** process for the following reasons:
+
+- Tests can target any language runtime (.NET, .NET Framework, JavaScript, Python).
+- Tests can target a specific runtime version or CPU architecture (x86 vs. x64).
+- The runner can capture results and report completion even when the testhost crashes.
+- New runtime targets can be added without changing the runner.
+- Datacollectors run in yet another isolated process so their monitoring activity cannot affect the test results.
+
+As a concrete example, `vstest.console.exe` may be a .NET Framework 4.6 binary, but it can run tests targeting `net8.0` by launching a `dotnet.exe` testhost that hosts the correct CLR version. If the user later upgrades their test project to `net9.0`, the tests continue to run without any change to the runner.
+
+## Multi-TFM runs
+
+When a single run request covers test sources that target different frameworks, the runner starts one testhost per framework. You can disable this behavior by setting the environment variable `VSTEST_DISABLE_MULTI_TFM_RUN=1`, which forces all sources into a single testhost (only safe when all sources share a compatible TFM).
+
+## Next steps
+
+- [Components](/architecture/components) — detailed description of each component and the source packages that implement them.
+- [Communication Protocol](/architecture/communication-protocol) — the binary framing, TCP transport, and JSON message format.

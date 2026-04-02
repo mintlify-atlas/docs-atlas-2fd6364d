@@ -1,0 +1,397 @@
+---
+title: "Translation Layer"
+description: "Use VsTestConsoleWrapper to embed VSTest test discovery and execution in your own IDE, editor, or custom tooling."
+keywords: ["vstest", "translation layer", "VsTestConsoleWrapper", "IVsTestConsoleWrapper", "IDE integration", "NuGet"]
+---
+
+The Translation Layer is a client-side library that abstracts the VSTest [communication protocol](/architecture/communication-protocol). Instead of managing a TCP connection, serializing JSON messages, and handling process lifecycle yourself, you instantiate `VsTestConsoleWrapper` and call high-level methods like `DiscoverTests` and `RunTests`.
+
+Use the Translation Layer when you are:
+
+- Building an IDE or editor plugin that needs test discovery and execution (like Visual Studio's Test Explorer or OmniSharp).
+- Writing a custom test runner or CI orchestration tool.
+- Integrating test results into a non-standard reporting pipeline.
+
+<Note>
+If you are writing a test framework integration, you want a [test adapter](/architecture/writing-adapters), not the Translation Layer. The Translation Layer is for clients that drive the runner — not for running tests inside the testhost.
+</Note>
+
+## Installation
+
+```bash
+dotnet add package Microsoft.TestPlatform.TranslationLayer
+```
+
+The package includes `VsTestConsoleWrapper` and all required dependencies. You also need the `vstest.console.exe` runner binary from the `Microsoft.TestPlatform` package or a Visual Studio installation.
+
+## VsTestConsoleWrapper constructor
+
+```csharp
+// Minimal constructor — uses default console parameters.
+public VsTestConsoleWrapper(string vstestConsolePath)
+
+// Full constructor — allows passing custom ConsoleParameters.
+public VsTestConsoleWrapper(string vstestConsolePath, ConsoleParameters consoleParameters)
+```
+
+<ParamField path="vstestConsolePath" type="string" required>
+  Full path to `vstest.console.exe`. On Windows with Visual Studio installed, this is typically at `%ProgramFiles%\Microsoft Visual Studio\2022\...\Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe`. For `dotnet test` scenarios, use the `vstest.console.dll` path.
+</ParamField>
+
+<ParamField path="consoleParameters" type="ConsoleParameters">
+  Optional parameters passed to the runner process on startup, such as the log level, trace level, and port number override.
+</ParamField>
+
+## API surface
+
+### StartSession
+
+Starts the `vstest.console.exe` process, creates the TCP connection, and readies the runner for requests. This must be called before any other operation.
+
+```csharp
+void StartSession();
+```
+
+### InitializeExtensions
+
+Initializes the test platform with paths to additional extension DLLs (adapters, loggers, data collectors). Call this after `StartSession` and before discovery or execution.
+
+```csharp
+void InitializeExtensions(IEnumerable<string> pathToAdditionalExtensions);
+```
+
+<ParamField path="pathToAdditionalExtensions" type="IEnumerable<string>">
+  Full paths to extension DLLs. The runner forwards appropriate extensions to testhosts and the datacollector process.
+</ParamField>
+
+### DiscoverTests
+
+Discovers tests in the provided source assemblies without executing them.
+
+```csharp
+void DiscoverTests(
+    IEnumerable<string> sources,
+    string? discoverySettings,
+    ITestDiscoveryEventsHandler discoveryEventsHandler);
+
+// Overload with platform options:
+void DiscoverTests(
+    IEnumerable<string> sources,
+    string? discoverySettings,
+    TestPlatformOptions? options,
+    ITestDiscoveryEventsHandler2 discoveryEventsHandler);
+
+// Overload with pre-started test session:
+void DiscoverTests(
+    IEnumerable<string> sources,
+    string? discoverySettings,
+    TestPlatformOptions? options,
+    TestSessionInfo? testSessionInfo,
+    ITestDiscoveryEventsHandler2 discoveryEventsHandler);
+```
+
+<ParamField path="sources" type="IEnumerable<string>" required>
+  Full paths to the test assemblies (`.dll` or `.exe`) to discover.
+</ParamField>
+
+<ParamField path="discoverySettings" type="string">
+  Run settings XML string. Pass `null` or an empty `<RunSettings/>` for defaults.
+</ParamField>
+
+<ParamField path="discoveryEventsHandler" type="ITestDiscoveryEventsHandler">
+  Receives discovery events. Implement `HandleDiscoveredTests` to collect `TestCase` objects as they arrive.
+</ParamField>
+
+### RunTests (from sources)
+
+Runs all tests found in the provided assemblies.
+
+```csharp
+void RunTests(
+    IEnumerable<string> sources,
+    string? runSettings,
+    ITestRunEventsHandler testRunEventsHandler);
+
+// With options:
+void RunTests(
+    IEnumerable<string> sources,
+    string? runSettings,
+    TestPlatformOptions? options,
+    ITestRunEventsHandler testRunEventsHandler);
+```
+
+<ParamField path="sources" type="IEnumerable<string>" required>
+  Full paths to the test assemblies.
+</ParamField>
+
+<ParamField path="runSettings" type="string">
+  Run settings XML string.
+</ParamField>
+
+<ParamField path="testRunEventsHandler" type="ITestRunEventsHandler" required>
+  Receives execution events. Implement `HandleTestRunStatsChange` to process batched results.
+</ParamField>
+
+### RunTests (from discovered test cases)
+
+Runs a specific list of `TestCase` objects returned from a prior discovery.
+
+```csharp
+void RunTests(
+    IEnumerable<TestCase> testCases,
+    string? runSettings,
+    ITestRunEventsHandler testRunEventsHandler);
+
+// With options and session:
+void RunTests(
+    IEnumerable<TestCase> testCases,
+    string? runSettings,
+    TestPlatformOptions? options,
+    TestSessionInfo? testSessionInfo,
+    ITestRunEventsHandler testRunEventsHandler);
+```
+
+<ParamField path="testCases" type="IEnumerable<TestCase>" required>
+  Previously discovered `TestCase` objects. Each `TestCase` carries the `ExecutorUri` that routes execution to the correct adapter.
+</ParamField>
+
+### RunTestsWithCustomTestHost
+
+Runs tests with a custom testhost launcher. The primary use case is debugging — the custom launcher attaches a debugger to the testhost process before tests run.
+
+```csharp
+void RunTestsWithCustomTestHost(
+    IEnumerable<string> sources,
+    string? runSettings,
+    ITestRunEventsHandler testRunEventsHandler,
+    ITestHostLauncher customTestHostLauncher);
+```
+
+### CancelTestRun / AbortTestRun
+
+```csharp
+void CancelTestRun();  // Graceful cancellation — waits for in-progress tests to finish.
+void AbortTestRun();   // Forceful abort — kills the testhost immediately.
+```
+
+### CancelDiscovery
+
+```csharp
+void CancelDiscovery();
+```
+
+### EndSession
+
+Sends `TestSession.Terminate` to the runner and waits for the process to exit. Call this when you are done with the wrapper.
+
+```csharp
+void EndSession();
+```
+
+## Event handlers
+
+### ITestDiscoveryEventsHandler
+
+`ITestDiscoveryEventsHandler` extends `ITestMessageEventHandler` (which provides `HandleRawMessage` and `HandleLogMessage`):
+
+```csharp
+public interface ITestDiscoveryEventsHandler : ITestMessageEventHandler
+{
+    // Called when discovery is complete.
+    void HandleDiscoveryComplete(long totalTests, IEnumerable<TestCase>? lastChunk, bool isAborted);
+
+    // Called in batches as tests are discovered.
+    void HandleDiscoveredTests(IEnumerable<TestCase>? discoveredTestCases);
+}
+```
+
+### ITestRunEventsHandler
+
+`ITestRunEventsHandler` extends `ITestMessageEventHandler`, which adds `HandleRawMessage` and `HandleLogMessage`:
+
+```csharp
+public interface ITestRunEventsHandler : ITestMessageEventHandler
+{
+    // Called in batches as test results arrive.
+    void HandleTestRunStatsChange(TestRunChangedEventArgs? testRunChangedArgs);
+
+    // Called when the run is complete.
+    void HandleTestRunComplete(
+        TestRunCompleteEventArgs testRunCompleteArgs,
+        TestRunChangedEventArgs? lastChunkArgs,
+        ICollection<AttachmentSet>? runContextAttachments,
+        ICollection<string>? executorUris);
+
+    // Called when the custom testhost launcher must launch the process.
+    int LaunchProcessWithDebuggerAttached(TestProcessStartInfo testProcessStartInfo);
+}
+
+// Base interface — also required
+public interface ITestMessageEventHandler
+{
+    // Raw protocol message from the host process (for advanced use).
+    void HandleRawMessage(string rawMessage);
+
+    // Diagnostic messages from adapters via IMessageLogger.SendMessage.
+    void HandleLogMessage(TestMessageLevel level, string? message);
+}
+```
+
+## Complete discover and run example
+
+```csharp
+using Microsoft.TestPlatform.VsTestConsole.TranslationLayer;
+using Microsoft.VisualStudio.TestPlatform.ObjectModel;
+using Microsoft.VisualStudio.TestPlatform.ObjectModel.Client;
+using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
+
+// 1. Locate vstest.console.exe
+var consolePath = @"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe";
+
+// 2. Create wrapper and start session
+var wrapper = new VsTestConsoleWrapper(consolePath);
+wrapper.StartSession();
+
+// 3. Register adapters
+wrapper.InitializeExtensions(new[]
+{
+    @"C:\path\to\MSTest.TestAdapter.dll"
+});
+
+// 4. Discover tests
+var testSources = new[] { @"C:\MyProject\bin\Debug\net8.0\MyTests.dll" };
+var discoveredTests = new List<TestCase>();
+
+var discoveryHandler = new DiscoveryHandler(discoveredTests);
+wrapper.DiscoverTests(testSources, runSettings: null, discoveryHandler);
+
+Console.WriteLine($"Discovered {discoveredTests.Count} tests");
+
+// 5. Run the discovered tests
+var runHandler = new RunHandler();
+wrapper.RunTests(discoveredTests, runSettings: null, runHandler);
+
+Console.WriteLine($"Passed: {runHandler.Passed}  Failed: {runHandler.Failed}");
+
+// 6. Shut down
+wrapper.EndSession();
+
+// ── Handler implementations ──────────────────────────────────────────────────
+
+class DiscoveryHandler : ITestDiscoveryEventsHandler
+{
+    private readonly List<TestCase> _tests;
+    public DiscoveryHandler(List<TestCase> tests) => _tests = tests;
+
+    public void HandleDiscoveredTests(IEnumerable<TestCase>? tests)
+    {
+        if (tests != null) _tests.AddRange(tests);
+    }
+
+    public void HandleDiscoveryComplete(long total, IEnumerable<TestCase>? last, bool aborted)
+    {
+        if (last != null) _tests.AddRange(last);
+    }
+
+    public void HandleRawMessage(string rawMessage) { /* no-op for most clients */ }
+
+    public void HandleLogMessage(TestMessageLevel level, string? message) =>
+        Console.WriteLine($"[{level}] {message}");
+}
+
+class RunHandler : ITestRunEventsHandler
+{
+    public int Passed { get; private set; }
+    public int Failed { get; private set; }
+
+    public void HandleTestRunStatsChange(TestRunChangedEventArgs args)
+    {
+        if (args?.NewTestResults == null) return;
+        foreach (var result in args.NewTestResults)
+        {
+            if (result.Outcome == TestOutcome.Passed) Passed++;
+            else if (result.Outcome == TestOutcome.Failed) Failed++;
+            Console.WriteLine($"  {result.Outcome}: {result.TestCase.DisplayName}");
+        }
+    }
+
+    public void HandleTestRunComplete(
+        TestRunCompleteEventArgs complete,
+        TestRunChangedEventArgs? lastChunk,
+        ICollection<AttachmentSet>? attachments,
+        ICollection<string>? executorUris)
+    {
+        if (lastChunk?.NewTestResults != null)
+            HandleTestRunStatsChange(lastChunk);
+        Console.WriteLine($"Run complete. Aborted: {complete.IsAborted}");
+    }
+
+    public void HandleRawMessage(string rawMessage) { /* no-op for most clients */ }
+
+    public void HandleLogMessage(TestMessageLevel level, string? message) =>
+        Console.WriteLine($"[{level}] {message}");
+
+    public int LaunchProcessWithDebuggerAttached(TestProcessStartInfo info) => -1;
+}
+```
+
+## Integration workflow
+
+<Steps>
+  <Step title="Install the package">
+    ```bash
+    dotnet add package Microsoft.TestPlatform.TranslationLayer
+    ```
+
+    You also need `vstest.console.exe`. Obtain it from the `Microsoft.TestPlatform` NuGet package or from a Visual Studio installation.
+  </Step>
+
+  <Step title="Instantiate VsTestConsoleWrapper">
+    Construct the wrapper with the path to `vstest.console.exe` and call `StartSession()`. The runner process starts and the TCP channel is established.
+
+    ```csharp
+    var wrapper = new VsTestConsoleWrapper(consolePath);
+    wrapper.StartSession();
+    ```
+  </Step>
+
+  <Step title="Register extensions">
+    Call `InitializeExtensions` with the paths to any adapter, logger, or data collector DLLs your session needs.
+
+    ```csharp
+    wrapper.InitializeExtensions(adapterPaths);
+    ```
+  </Step>
+
+  <Step title="Discover tests (optional)">
+    Call `DiscoverTests` to enumerate test cases without running them. Accumulate results in `HandleDiscoveredTests` and `HandleDiscoveryComplete`. This step is optional if you intend to run all tests from a source directly.
+
+    ```csharp
+    wrapper.DiscoverTests(sources, runSettings: null, discoveryHandler);
+    ```
+  </Step>
+
+  <Step title="Run tests">
+    Pass either source paths or the discovered `TestCase` list to `RunTests`. Handle results incrementally in `HandleTestRunStatsChange`.
+
+    ```csharp
+    wrapper.RunTests(discoveredTests, runSettings: null, runHandler);
+    ```
+  </Step>
+
+  <Step title="End the session">
+    Call `EndSession()` when your tool is done. This shuts down the runner process cleanly.
+
+    ```csharp
+    wrapper.EndSession();
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+The `IVsTestConsoleWrapperAsync` interface and all its `*Async` methods (`StartSessionAsync`, `DiscoverTestsAsync`, `RunTestsAsync`, etc.) are marked `[Obsolete]` in the source with the message: **"The async APIs don't work, use the sync API instead."** Use the synchronous `IVsTestConsoleWrapper` methods shown above.
+</Warning>
+
+<Tip>
+For a complete working sample, see the `Microsoft.TestPlatform.TranslationLayer.E2ETest` project in the VSTest repository at `samples/Microsoft.TestPlatform.TranslationLayer.E2ETest`.
+</Tip>

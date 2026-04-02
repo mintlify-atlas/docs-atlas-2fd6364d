@@ -1,0 +1,109 @@
+---
+title: "Components"
+description: "Detailed description of the Client, Runner, Testhost, and Datacollector components and the source packages that implement them."
+keywords: ["vstest", "components", "runner", "testhost", "datacollector", "vstest.console"]
+---
+
+VSTest is composed of four components. Each runs as a separate OS process and communicates with the others over TCP sockets using the [VSTest communication protocol](/architecture/communication-protocol).
+
+## Client
+
+The client is **not** part of the VSTest codebase. It is any tool that drives the runner — Visual Studio Test Explorer, `dotnet test`, Azure DevOps pipeline tasks, or a custom tool built on the [Translation Layer](/architecture/translation-layer).
+
+The client's responsibilities are:
+
+- Determining which tests to discover or run (for example, based on user selection in an IDE).
+- Sending `TestDiscovery.Start` or `TestExecution.Run*` requests to the runner.
+- Receiving batched `TestDiscovery.TestFound` or `TestExecution.StatsChange` notifications and presenting them in a UI.
+- Managing the runner process lifetime (start, keep-alive, terminate).
+
+The client does not load any test assemblies. It operates entirely through the protocol.
+
+## Runner
+
+The runner (`vstest.console.exe`) is the orchestration layer. It receives requests from the client, decides how to satisfy them, and coordinates one or more testhosts and an optional datacollector.
+
+### Testhost selection
+
+When the runner receives a test run request, it inspects each source (`.dll` or `.exe`) to determine:
+
+- **Target framework** — `.NETFramework,Version=v4.7.2`, `net8.0`, etc.
+- **Target architecture** — x86 or x64 (read from the PE header).
+
+It then launches the appropriate testhost binary:
+
+| Target | Testhost |
+|---|---|
+| .NET Framework x64 | `testhost.exe` |
+| .NET Framework x86 | `testhost.x86.exe` |
+| .NET / .NET Core | `dotnet testhost.dll` (via the platform's `dotnet.exe`) |
+
+When a single run covers sources that target different frameworks, the runner starts one testhost per framework. This is the multi-TFM run capability. Set `VSTEST_DISABLE_MULTI_TFM_RUN=1` to opt out and force a single testhost for all sources.
+
+### What the runner loads in-process
+
+The runner loads **logger** and **host provider** extensions in its own process. It does not load test adapters or datacollectors. This means:
+
+- A crash in a test adapter takes down only the testhost, not the runner.
+- The runner can aggregate results from multiple crashed testhosts and still report a coherent `TestDiscovery.Completed` or `TestExecution.Completed` to the client.
+
+### Runner process lifecycle
+
+The runner process is typically started by the client in one of two ways:
+
+1. **On-demand** — the client starts `vstest.console.exe` with a `--port` argument, the runner connects to that port, and sends `TestSession.Connected`.
+2. **Pre-started (Session workflow)** — Visual Studio starts the runner early to minimize latency on first test run.
+
+## Testhost
+
+The testhost is the component that actually runs your tests. It:
+
+1. Connects to the runner's TCP server.
+2. Negotiates the protocol version.
+3. Receives a `TestDiscovery.Initialize` or `TestExecution.Initialize` message listing extension DLLs to load.
+4. Receives a `TestDiscovery.Start` or `TestExecution.StartWithTests` / `TestExecution.StartWithSources` request.
+5. Loads adapters via reflection and delegates discovery or execution to them.
+6. Streams results back as `TestDiscovery.TestFound` or `TestExecution.StatsChange` notifications.
+7. Sends a `TestDiscovery.Completed` or `TestExecution.Completed` response.
+8. Exits cleanly after receiving `TestSession.Terminate`.
+
+The testhost is **framework-agnostic** — it has no knowledge of what a test case is. All framework-specific knowledge lives in the adapter (see [Writing a Test Adapter](/architecture/writing-adapters)).
+
+### In-process data collectors
+
+Adapters that need intrusive instrumentation (for example, code coverage using profiler hooks) can use in-process data collection. In-proc data collectors are loaded inside the testhost and can subscribe to test-case-level events without the IPC overhead of the out-of-process datacollector.
+
+## Datacollector
+
+The datacollector runs in a separate process (`datacollector.exe`) and observes the testhost lifecycle without interfering with test execution. It:
+
+1. Subscribes to session and test-case lifecycle events forwarded by the runner from the testhost.
+2. Starts and stops monitoring in those event handlers.
+3. Sends collected files (attachments) back to the runner via `DataCollectionSink`.
+
+The datacollector process is only started when data collection is configured in the run settings.
+
+Data collectors run out-of-process for two reasons:
+1. A data collector must not affect the test results. A performance data collector running in the testhost would distort the measured metrics.
+2. The testhost is framework-specific; datacollectors are typically generic. A video recorder or memory profiler should work for both .NET and .NET Framework tests without targeting each TFM individually.
+
+For more detail, see [Writing a Data Collector](/architecture/writing-data-collectors).
+
+## Source packages
+
+The following NuGet packages and source projects make up the VSTest implementation:
+
+| Package | Role |
+|---|---|
+| `Microsoft.TestPlatform.ObjectModel` | Shared types and extension-point interfaces (`TestCase`, `TestResult`, `ITestDiscoverer`, `ITestExecutor`, `DataCollector`, etc.). Reference this with `PrivateAssets="All"` — the host provides the runtime copy. |
+| `Microsoft.TestPlatform.TranslationLayer` | Client-side library. Wraps `vstest.console.exe` and exposes `VsTestConsoleWrapper`. Used by IDEs and custom tools. |
+| `Microsoft.TestPlatform` | Full VSTest distribution. Includes the runner, testhosts, and default extensions. |
+| `Microsoft.TestPlatform.CLI` | The `vstest.console.exe` entry point and CLI argument parsing. |
+| `Microsoft.TestPlatform.CrossPlatEngine` | Runner-side engine: host provider selection, parallel scheduling, result aggregation. |
+| `Microsoft.TestPlatform.CommunicationUtilities` | Protocol serialization, TCP transport, and message framing used by runner ↔ testhost ↔ datacollector. |
+| `Microsoft.TestPlatform.TestHostProvider` | Built-in host providers for .NET Framework and .NET. |
+| `Microsoft.CodeCoverage` | Built-in code coverage datacollector. |
+
+<Note>
+Extension assemblies that implement `ITestDiscoverer`, `ITestExecutor`, or `DataCollector` only need a reference to `Microsoft.TestPlatform.ObjectModel`. They should never depend on `Microsoft.TestPlatform` or `Microsoft.TestPlatform.CrossPlatEngine`.
+</Note>

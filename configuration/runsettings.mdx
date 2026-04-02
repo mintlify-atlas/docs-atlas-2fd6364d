@@ -1,0 +1,376 @@
+---
+title: "RunSettings Configuration"
+description: "Configure test runs using .runsettings files, CLI arguments, and inline runsettings parameters."
+keywords: ["runsettings", "configuration", "test run", "vstest", "dotnet test"]
+---
+
+A `.runsettings` file is an XML configuration file that controls how VSTest discovers and executes your tests. You can use it to set the target platform, framework, parallelization, data collectors, runtime parameters, and much more. Any runner — CLI, IDE, or editor — can consume a runsettings file.
+
+## How to pass runsettings
+
+There are three ways to configure a test run, listed in order of precedence (highest to lowest):
+
+1. **CLI switches** — flags like `--platform` and `--framework` always win.
+2. **Inline runsettings parameters** — individual settings passed after `--` on the command line override values in the file.
+3. **Runsettings file** — the base configuration read from disk.
+
+<CodeGroup>
+
+```bash dotnet test
+# Pass a runsettings file
+dotnet test -s test.runsettings
+
+# Override a single setting inline (takes precedence over the file)
+dotnet test -s test.runsettings -- RunConfiguration.TargetPlatform=x86
+```
+
+```bash vstest.console.exe
+# Pass a runsettings file
+vstest.console.exe /settings:test.runsettings test.dll
+
+# Override a single setting inline
+vstest.console.exe /settings:test.runsettings test.dll -- RunConfiguration.DisableAppDomain=true
+```
+
+</CodeGroup>
+
+<Note>
+Inline runsettings arguments must appear **after** the `--` separator and must be at the end of the command. Separate multiple name=value pairs with spaces.
+</Note>
+
+## Complete sample file
+
+The following file shows every available option with inline annotations. Each section is described in detail below.
+
+```xml runsettings
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+
+  <!-- Core test run configuration -->
+  <RunConfiguration>
+    <!-- [x86] | x64: architecture of test host -->
+    <TargetPlatform>x86</TargetPlatform>
+
+    <!-- Framework35 | [Framework40] | Framework45, or any valid FrameworkName -->
+    <TargetFrameworkVersion>Framework40</TargetFrameworkVersion>
+
+    <!-- Semi-colon separated directories that contain test adapters -->
+    <TestAdaptersPaths>%SystemDrive%\Temp\foo;%SystemDrive%\Temp\bar</TestAdaptersPaths>
+
+    <!-- Directory for test run reports (trx, coverage, etc.) -->
+    <ResultsDirectory>.\TestResults</ResultsDirectory>
+
+    <!-- Working directory for test invocation; used by IDEs -->
+    <SolutionDirectory>.\TestResults</SolutionDirectory>
+
+    <!-- CPU cores to use for parallel runs -->
+    <MaxCpuCount>2</MaxCpuCount>
+
+    <!-- Cancel run after this many milliseconds; 0 = no timeout -->
+    <TestSessionTimeout>10000</TestSessionTimeout>
+
+    <!-- STA | MTA — default is STA for .NET Full and MTA for .NET Core -->
+    <ExecutionThreadApartmentState>STA</ExecutionThreadApartmentState>
+
+    <!-- Hints to adapters -->
+    <DesignMode>false</DesignMode>
+    <DisableParallelization>false</DisableParallelization>
+    <DisableAppDomain>false</DisableAppDomain>
+    <CollectSourceInformation>true</CollectSourceInformation>
+
+    <!-- Runner configuration -->
+    <BatchSize>10</BatchSize>
+  </RunConfiguration>
+
+  <!-- Out-of-process data collectors -->
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="Code Coverage" uri="datacollector://Microsoft/CodeCoverage/2.0">
+        <Configuration>
+          <CodeCoverage>
+            <ModulePaths>
+              <Exclude>
+                <ModulePath>.*CPPUnitTestFramework.*</ModulePath>
+              </Exclude>
+            </ModulePaths>
+            <UseVerifiableInstrumentation>True</UseVerifiableInstrumentation>
+            <AllowLowIntegrityProcesses>True</AllowLowIntegrityProcesses>
+            <CollectFromChildProcesses>True</CollectFromChildProcesses>
+            <CollectAspDotNet>False</CollectAspDotNet>
+          </CodeCoverage>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+
+  <!-- In-process data collectors -->
+  <InProcDataCollectionRunSettings>
+    <InProcDataCollectors>
+      <InProcDataCollector
+        friendlyName="InProcDataCollectionExample"
+        uri="InProcDataCollector://Vstest.Datacollectors/InProcDataCollectionExample/1.0"
+        codebase="C:\path\to\ExamplesDataCollector.dll"
+        assemblyQualifiedName="Vstest.Datacollectors.Examples.InProcDataCollectionExample, ExamplesDataCollector, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null">
+        <Configuration>
+          <Port>4312</Port>
+        </Configuration>
+      </InProcDataCollector>
+    </InProcDataCollectors>
+  </InProcDataCollectionRunSettings>
+
+  <!-- Runtime parameters available to tests -->
+  <TestRunParameters>
+    <Parameter name="webAppUrl" value="http://localhost" />
+    <Parameter name="webAppUserName" value="Admin" />
+    <Parameter name="webAppPassword" value="Password" />
+  </TestRunParameters>
+
+</RunSettings>
+```
+
+## Configuration sections
+
+<AccordionGroup>
+
+<Accordion title="RunConfiguration">
+
+The `RunConfiguration` section is required in every runsettings file. It configures how the test platform discovers and executes tests.
+
+### Test settings
+
+| Setting | Type | Description |
+|---|---|---|
+| `TargetPlatform` | string | Architecture of the test host. Valid values: `x86`, `x64`. |
+| `TargetFrameworkVersion` | string | Target runtime for the test run. Accepts any valid [FrameworkName](https://msdn.microsoft.com/en-us/library/dd414023(v=vs.110).aspx), e.g. `.NETCoreApp, Version=v1.0` or `.NETFramework, Version=v4.5`. |
+| `TestAdaptersPaths` | string | Semi-colon separated directories containing test adapters. |
+| `ResultsDirectory` | string | Directory where test run reports (`.trx`, coverage, etc.) are written. |
+| `SolutionDirectory` | string | Working directory for test invocation. `ResultsDirectory` can be relative to this. Used by IDEs. |
+| `MaxCpuCount` | int | Degree of parallelization — spawns `n` test hosts. Default: `1`. Max: number of CPU cores. |
+| `TestSessionTimeout` | int | Cancels the test run after the given number of milliseconds and reports results up to that point. `0` means no timeout. Requires vstest 15.5+. |
+| `ExecutionThreadApartmentState` | string | Apartment state of the thread used to call adapter `RunTests` and `Cancel` APIs. Values: `STA`, `MTA`. Default is `STA` for .NET Full and `MTA` for .NET Core. `STA` is only supported for .NET Framework. Requires vstest 15.5+. |
+
+```xml
+<RunConfiguration>
+  <TargetPlatform>x86</TargetPlatform>
+  <TargetFrameworkVersion>.NET Framework, Version=v4.6</TargetFrameworkVersion>
+  <TestAdaptersPaths>%SystemDrive%\Temp\foo;%SystemDrive%\Temp\bar</TestAdaptersPaths>
+  <ResultsDirectory>.\TestResults</ResultsDirectory>
+  <MaxCpuCount>2</MaxCpuCount>
+  <TestSessionTimeout>10000</TestSessionTimeout>
+  <ExecutionThreadApartmentState>STA</ExecutionThreadApartmentState>
+</RunConfiguration>
+```
+
+### Adapter settings
+
+These settings are hints to test adapters to behave in a particular way. Runners set these based on user configuration, but you can also override them directly.
+
+| Setting | Type | Description |
+|---|---|---|
+| `DesignMode` | bool | `true` when the test run is triggered from an IDE or editor context. |
+| `DisableParallelization` | bool | If `true`, instructs adapters to disable any test-case-level parallelization. |
+| `DisableAppDomain` | bool | If `true`, instructs adapters not to create AppDomains to run tests. |
+| `CollectSourceInformation` | bool | If `false`, adapters need not parse symbols to provide file name and line number information. |
+
+```xml
+<RunConfiguration>
+  <DesignMode>false</DesignMode>
+  <DisableParallelization>false</DisableParallelization>
+  <DisableAppDomain>false</DisableAppDomain>
+  <CollectSourceInformation>true</CollectSourceInformation>
+</RunConfiguration>
+```
+
+### Runner settings
+
+These settings change the behavior of the test platform runner itself and are not consumed by adapters.
+
+| Setting | Type | Description |
+|---|---|---|
+| `BatchSize` | int | Controls how frequently run statistics are reported. Discovered tests and test results are sent once `n` tests are accumulated. |
+
+```xml
+<RunConfiguration>
+  <BatchSize>10</BatchSize>
+</RunConfiguration>
+```
+
+<Tip>
+You can set `ExecutionThreadApartmentState` via the command line without a runsettings file:
+
+```bash
+vstest.console.exe a.dll -- RunConfiguration.ExecutionThreadApartmentState=STA
+dotnet test -f net46 -- RunConfiguration.ExecutionThreadApartmentState=STA
+```
+
+Several test adapters provide their own attributes for controlling apartment state per test:
+
+| Adapter | Attribute |
+|---|---|
+| MSTest v2 | `[STATestMethod]` / `[STATestClass]` |
+| NUnit | `[Apartment]` |
+| xUnit | `[STAFact]` |
+</Tip>
+
+</Accordion>
+
+<Accordion title="DataCollectionRunSettings">
+
+The `DataCollectionRunSettings` section configures **out-of-process** data collectors. The test runner populates this section based on command-line arguments (e.g. `--collect:"Code Coverage"`), but you can also configure it manually.
+
+```xml
+<DataCollectionRunSettings>
+  <DataCollectors>
+    <DataCollector
+      friendlyName="Code Coverage"
+      uri="datacollector://Microsoft/CodeCoverage/2.0"
+      enabled="true">
+      <Configuration>
+        <CodeCoverage>
+          <ModulePaths>
+            <Exclude>
+              <ModulePath>.*CPPUnitTestFramework.*</ModulePath>
+            </Exclude>
+          </ModulePaths>
+          <UseVerifiableInstrumentation>True</UseVerifiableInstrumentation>
+          <AllowLowIntegrityProcesses>True</AllowLowIntegrityProcesses>
+          <CollectFromChildProcesses>True</CollectFromChildProcesses>
+          <CollectAspDotNet>False</CollectAspDotNet>
+        </CodeCoverage>
+      </Configuration>
+    </DataCollector>
+  </DataCollectors>
+</DataCollectionRunSettings>
+```
+
+Each `<DataCollector>` element requires the following attributes:
+
+| Attribute | Description |
+|---|---|
+| `friendlyName` | Common name for the data collector, declared by its implementation. |
+| `uri` | Unique identity of the data collector, declared by its implementation. |
+| `enabled` | Set to `true` to enable the collector for the run; `false` to disable it. |
+
+The content inside `<Configuration>` is specific to each data collector implementation.
+
+</Accordion>
+
+<Accordion title="InProcDataCollectionRunSettings">
+
+The `InProcDataCollectionRunSettings` section configures **in-process** data collectors that run inside the test host process. Unlike out-of-process collectors, these must be configured manually by you.
+
+```xml
+<InProcDataCollectionRunSettings>
+  <InProcDataCollectors>
+    <InProcDataCollector
+      friendlyName="InProcDataCollectionExample"
+      uri="InProcDataCollector://Vstest.Datacollectors/InProcDataCollectionExample/1.0"
+      codebase="C:\path\to\ExamplesDataCollector.dll"
+      assemblyQualifiedName="Vstest.Datacollectors.Examples.InProcDataCollectionExample, ExamplesDataCollector, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null">
+      <Configuration>
+        <Port>4312</Port>
+      </Configuration>
+    </InProcDataCollector>
+  </InProcDataCollectors>
+</InProcDataCollectionRunSettings>
+```
+
+</Accordion>
+
+<Accordion title="TestRunParameters">
+
+The `TestRunParameters` section lets you pass a key-value dictionary of parameters to your tests at runtime.
+
+```xml
+<TestRunParameters>
+  <Parameter name="webAppUrl" value="http://localhost" />
+  <Parameter name="webAppUserName" value="Admin" />
+  <Parameter name="webAppPassword" value="Password" />
+</TestRunParameters>
+```
+
+<Note>
+It is the adapter's responsibility to expose these parameters to tests. For example, MSTest makes them available through the `TestContext` API.
+</Note>
+
+You can also set `TestRunParameters` from the command line without a runsettings file (requires .NET SDK 5.0+):
+
+<CodeGroup>
+
+```bash bash
+dotnet test -- TestRunParameters.Parameter\(name=\"webAppUrl\",\ value=\"http://localhost\"\)
+```
+
+```cmd cmd
+dotnet test -- TestRunParameters.Parameter(name=\"webAppUrl\", value=\"http://localhost\")
+```
+
+```powershell PowerShell (7.3+)
+dotnet test --% -- TestRunParameters.Parameter(name="webAppUrl", value="http://localhost")
+```
+
+</CodeGroup>
+
+### Handling semicolons in parameter values
+
+Parameter values can contain semicolons (common in connection strings). The test platform preserves them as-is — no `%3B` escaping is needed. However, your shell may interpret the semicolons before they reach the test platform.
+
+<CodeGroup>
+
+```cmd cmd
+dotnet test -- TestRunParameters.Parameter(name=\"connectionString\", value=\"Server=localhost;Database=mydb;Trusted_Connection=True\")
+```
+
+```powershell PowerShell (prior 7.3)
+dotnet test --% -- TestRunParameters.Parameter(name=\"connectionString\", value=\"Server=localhost;Database=mydb;Trusted_Connection=True\")
+```
+
+```bash bash
+dotnet test -- TestRunParameters.Parameter\(name=\"connectionString\",\ value=\"Server=localhost\;Database=mydb\;Trusted_Connection=True\"\)
+```
+
+</CodeGroup>
+
+<Tip>
+If your parameter values contain many special characters, use a `.runsettings` file instead — it requires no shell escaping.
+</Tip>
+
+</Accordion>
+
+</AccordionGroup>
+
+## Overriding settings from the CLI
+
+Any runsettings element can be overridden on the command line by passing `Section.Element=Value` arguments after `--`. This lets you adjust individual settings without modifying the file.
+
+```bash
+# Override platform to x86, keeping all other settings from the file
+dotnet test -s test.runsettings -- RunConfiguration.TargetPlatform=x86
+
+# Override multiple settings in one command
+dotnet test -- MSTest.MapInconclusiveToFailed=True MSTest.DeploymentEnabled=False
+```
+
+The inline argument form is equivalent to placing the value in a runsettings file:
+
+```bash
+# These two commands produce identical configuration
+dotnet test -- MSTest.MapInconclusiveToFailed=True MSTest.DeploymentEnabled=False
+dotnet test --settings additionalargs.runsettings
+```
+
+where `additionalargs.runsettings` contains:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+  <MSTest>
+    <MapInconclusiveToFailed>True</MapInconclusiveToFailed>
+    <DeploymentEnabled>False</DeploymentEnabled>
+  </MSTest>
+</RunSettings>
+```
+
+<Warning>
+All inline runsettings arguments must come **after** `--` and must be placed at the very end of the command. Anything after `--` is treated as a runsettings argument.
+</Warning>

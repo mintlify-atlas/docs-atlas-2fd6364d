@@ -1,0 +1,301 @@
+---
+title: "Crash dumps & blame collection"
+description: "Use the Blame data collector to capture crash dumps and hang dumps when the testhost process terminates unexpectedly."
+keywords: ["crash dump", "blame", "hang dump", "procdump", "VSTEST_DUMP_FORCEPROCDUMP", "testhost crash"]
+---
+
+When the testhost process crashes or hangs, normal test output ends without any indication of which test caused the failure. The **Blame** data collector solves this by tracking each test as it starts and recording the sequence to a file. If the process terminates abnormally, the last test in that sequence is the likely cause.
+
+You can also configure Blame to collect a process dump — a full memory snapshot — so you can load it in a debugger and inspect the exact crash state.
+
+<Warning>
+  Crash dumps and hang dumps can contain sensitive data including heap memory, environment variables, and the full call stack of your application. Treat dump files with the same care as production secrets and avoid uploading them to public issue trackers.
+</Warning>
+
+## How Blame works
+
+When Blame is enabled, a `Sequence_<guid>.xml` file is written to the `TestResults` folder. It contains the ordered list of tests that ran up to the point of the crash:
+
+```xml
+<?xml version="1.0"?>
+<TestSequence>
+  <Test Name="TestProject.UnitTest1.TestMethodBBB" Source="D:\repos\TestProject\bin\Debug\TestProject.dll" />
+  <Test Name="TestProject.UnitTest1.TestMethodAAA" Source="D:\repos\TestProject\bin\Debug\TestProject.dll" />
+</TestSequence>
+```
+
+The **last `<Test>` entry** is the test that was executing when the crash occurred.
+
+## Collecting crash dumps
+
+<Tabs>
+  <Tab title="dotnet test">
+    ### Basic blame (sequence only)
+
+    Use `--blame` to record the test execution sequence without collecting a dump:
+
+    ```bash
+    dotnet test --blame
+    ```
+
+    ### Crash dump on exit
+
+    Use `--blame-crash` to collect a dump whenever the testhost exits unexpectedly:
+
+    ```bash
+    dotnet test --blame-crash
+    ```
+
+    Specify the dump type with `--blame-crash-dump-type`:
+
+    ```bash
+    dotnet test --blame-crash --blame-crash-dump-type full
+    ```
+
+    Valid values are `full`, `mini`, and `none`. The default is `full`.
+
+    ### Hang dump on timeout
+
+    Use `--blame-hang` with `--blame-hang-timeout` to collect a dump if a test exceeds a time limit:
+
+    ```bash
+    dotnet test --blame-hang --blame-hang-timeout 30min
+    ```
+
+    Specify the dump type with `--blame-hang-dump-type`:
+
+    ```bash
+    dotnet test --blame-hang --blame-hang-timeout 30min --blame-hang-dump-type full
+    ```
+
+    ### Combined crash and hang collection
+
+    ```bash
+    dotnet test --blame-crash --blame-crash-dump-type full --blame-hang --blame-hang-timeout 30min
+    ```
+
+    At the end of the run, the artifacts are listed in the output:
+
+    ```
+    Attachments:
+      C:\git\issues\bug\TestResults\620c075b\Sequence_bfcc4d85.xml
+      C:\git\issues\bug\TestResults\620c075b\dotnet.exe_11876_1660721586_crashdump.dmp
+    ```
+  </Tab>
+  <Tab title="vstest.console">
+    ### Basic blame
+
+    ```bash
+    vstest.console.exe TestProject.dll /blame
+    ```
+
+    ### Crash and hang dump via `/Blame:` options
+
+    ```bash
+    vstest.console.exe TestProject.dll /Blame:"CollectDump;DumpType=Full;CollectHangDump;TestTimeout=30min;HangDumpType=Full"
+    ```
+
+    ### Via runsettings file
+
+    Pass a runsettings file to avoid long command-line strings:
+
+    ```bash
+    vstest.console.exe TestProject.dll /Settings:config.runsettings
+    ```
+
+    `config.runsettings`:
+
+    ```xml
+    <RunSettings>
+      <DataCollectionRunSettings>
+        <DataCollectors>
+          <DataCollector friendlyName="blame" enabled="True">
+            <Configuration>
+              <CollectDump DumpType="Full" />
+              <CollectDumpOnTestSessionHang TestTimeout="30min" HangDumpType="Full" />
+            </Configuration>
+          </DataCollector>
+        </DataCollectors>
+      </DataCollectionRunSettings>
+    </RunSettings>
+    ```
+  </Tab>
+  <Tab title="Azure DevOps">
+    ### Using `otherConsoleOptions`
+
+    Pass `/Blame:` inline for single-agent jobs:
+
+    ```yaml
+    jobs:
+    - job: RunTests
+
+      variables:
+        - name: System.Debug
+          value: true
+
+      steps:
+      - task: VSTest@2
+        displayName: "VsTest - testAssemblies"
+        inputs:
+          testAssemblyVer2: |
+            **\*Tests*.dll
+            !**\obj\**
+          otherConsoleOptions: '/Blame:"CollectDump;DumpType=Full;CollectHangDump;TestTimeout=30min;HangDumpType=Full"'
+        condition: always()
+        continueOnError: true
+
+      - task: CopyFiles@2
+        displayName: Copy test logs to staging
+        inputs:
+          sourceFolder: $(Agent.TempDirectory)
+          contents: '**/*.diag'
+          targetFolder: $(Build.ArtifactStagingDirectory)/vstestlog
+        continueOnError: true
+        condition: always()
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish vstestlog log
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/vstestlog
+          artifactName: vstestlog
+        condition: always()
+        continueOnError: true
+    ```
+
+    Logs are available in the **Artifacts** tab. Dump files appear in the **Tests** tab under the **Attachments** column on the parent (first) test node.
+
+    ### Using a runsettings file (parallel execution)
+
+    For parallel test runs where `otherConsoleOptions` cannot be used, point the task at a runsettings file:
+
+    ```yaml
+    jobs:
+    - job: RunTests
+
+      variables:
+        - name: System.Debug
+          value: true
+
+      steps:
+      - task: VSTest@2
+        displayName: "VsTest - testAssemblies"
+        inputs:
+          testAssemblyVer2: |
+            **\*Tests*.dll
+            !**\obj\**
+          runSettingsFile: ./config.runsettings
+        continueOnError: true
+
+      - task: CopyFiles@2
+        displayName: Copy test logs to staging
+        inputs:
+          sourceFolder: $(Agent.TempDirectory)
+          contents: '**/*.diag'
+          targetFolder: $(Build.ArtifactStagingDirectory)/vstestlog
+        condition: always()
+        continueOnError: true
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish vstestlog log
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/vstestlog
+          artifactName: vstestlog
+        condition: always()
+        continueOnError: true
+    ```
+
+    `config.runsettings`:
+
+    ```xml
+    <RunSettings>
+      <DataCollectionRunSettings>
+        <DataCollectors>
+          <DataCollector friendlyName="blame" enabled="True">
+            <Configuration>
+              <CollectDump DumpType="Full" />
+              <CollectDumpOnTestSessionHang TestTimeout="30min" HangDumpType="Full" />
+            </Configuration>
+          </DataCollector>
+        </DataCollectors>
+      </DataCollectionRunSettings>
+    </RunSettings>
+    ```
+
+    ### Collecting dumps with ProcDump (DotNetCoreCLI@2)
+
+    Use this approach when the crash happens before Blame can attach, for example on out-of-memory conditions on Windows:
+
+    ```yaml
+    variables:
+      - name: System.Debug
+        value: true
+      - name: PROCDUMP_PATH
+        value: $(Agent.ToolsDirectory)\Procdump
+      - name: VSTEST_DUMP_FORCEPROCDUMP
+        value: 1
+
+    steps:
+    - task: PowerShell@2
+      displayName: 'Download ProcDump'
+      inputs:
+        targetType: inline
+        script: |
+          Invoke-WebRequest -Uri "https://download.sysinternals.com/files/Procdump.zip" -OutFile $(Agent.TempDirectory)\Procdump.zip
+          Expand-Archive -LiteralPath $(Agent.TempDirectory)\Procdump.zip -DestinationPath $(Agent.ToolsDirectory)\Procdump -Force
+
+    - task: DotNetCoreCLI@2
+      displayName: Test project
+      inputs:
+        command: test
+        arguments: --blame-crash --blame-crash-collect-always true --diag:log.txt
+    ```
+  </Tab>
+</Tabs>
+
+## ProcDump environment variables
+
+Two environment variables control how VSTest uses ProcDump for dump collection:
+
+| Variable | Description |
+|----------|-------------|
+| `VSTEST_DUMP_FORCEPROCDUMP` | Set to `1` to force ProcDump instead of the built-in dumper |
+| `VSTEST_DUMP_PATH` | Override the directory where dump files are written. Setting this disables automatic attachment upload. |
+| `VSTEST_DUMP_TEMP_PATH` | Temporary directory for dump operations. Falls back to `AGENT_TEMPDIRECTORY`, then system temp. |
+| `VSTEST_DUMP_PROCDUMPARGUMENTS` | Full custom argument string passed to ProcDump |
+| `VSTEST_DUMP_PROCDUMPADDITIONALARGUMENTS` | Additional arguments appended to the ProcDump command line |
+
+## Machine-wide ProcDump as JIT debugger
+
+Sometimes a crash occurs before Blame can attach to the testhost — for example during early startup or due to a native exception. In that case, register ProcDump as the machine-wide AeDebug JIT debugger on Windows so that every crashing process is captured automatically:
+
+```powershell
+# Install ProcDump as the machine-wide JIT debugger
+.\procdump.exe -i C:\tools\Procdump\dumps
+```
+
+ProcDump prints the registry keys it sets:
+
+```
+Set to:
+  HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug
+    (REG_SZ) Auto     = 1
+    (REG_SZ) Debugger = "C:\tools\Procdump\procdump.exe" -accepteula -j "C:\tools\Procdump\dumps" %ld %ld %p
+```
+
+After the run, check the output directory for dumps:
+
+```powershell
+ls C:\tools\Procdump\dumps
+
+# dotnet.exe_220817_094234.dmp
+```
+
+When you are done collecting, unregister ProcDump as the JIT debugger:
+
+```powershell
+.\procdump.exe -u
+```
+
+<Note>
+  Machine-wide JIT debugger registration captures dumps for **every** crashing process on the machine, not just testhost. Only enable this temporarily on a dedicated build agent.
+</Note>

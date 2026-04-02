@@ -1,0 +1,382 @@
+---
+title: "Writing a Test Adapter"
+description: "A complete guide for test framework authors: implement ITestDiscoverer and ITestExecutor to integrate any test framework with VSTest."
+keywords: ["vstest", "adapter", "ITestDiscoverer", "ITestExecutor", "test framework", "extensibility"]
+---
+
+A test adapter is the bridge between VSTest and a test framework. MSTest, NUnit, and xUnit all ship adapters that implement the same two interfaces: `ITestDiscoverer` and `ITestExecutor`. This guide walks through writing your own adapter from scratch.
+
+## Prerequisites
+
+Add a reference to the ObjectModel package. Use `PrivateAssets="All"` so the DLL is not copied to your output — the testhost provides its own copy at runtime.
+
+```xml
+<PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="18.0.0" PrivateAssets="All" />
+```
+
+Your adapter assembly name must end with `.TestAdapter.dll` (for example, `MyFramework.TestAdapter.dll`). VSTest uses this naming convention to locate adapter assemblies without loading every DLL in the output directory.
+
+## Core interfaces
+
+### ITestDiscoverer
+
+```csharp
+interface ITestDiscoverer
+{
+    void DiscoverTests(
+        IEnumerable<string> containers,
+        IDiscoveryContext discoveryContext,
+        IMessageLogger logger,
+        ITestCaseDiscoverySink discoverySink);
+}
+```
+
+`DiscoverTests` is called during discovery. For each test found, create a `TestCase` and send it to `discoverySink`.
+
+### ITestExecutor
+
+```csharp
+interface ITestExecutor
+{
+    // Run a specific list of previously-discovered test cases.
+    void RunTests(
+        IEnumerable<TestCase> tests,
+        IRunContext runContext,
+        IFrameworkHandle frameworkHandle);
+
+    // Run all tests found in the provided source assemblies.
+    void RunTests(
+        IEnumerable<string> containers,
+        IRunContext runContext,
+        IFrameworkHandle frameworkHandle);
+
+    // Stop execution as soon as possible.
+    void Cancel();
+}
+```
+
+`RunTests(IEnumerable<TestCase>, ...)` is called by IDEs when the user runs a selected list of previously discovered tests. `RunTests(IEnumerable<string>, ...)` is called by the CLI and the "Run All" IDE action when test cases have not been pre-discovered.
+
+## Required attributes
+
+| Attribute | Applied to | Purpose |
+|---|---|---|
+| `[DefaultExecutorUri("executor://...")]` | `ITestDiscoverer` | Links this discoverer to its executor. |
+| `[ExtensionUri("executor://...")]` | `ITestExecutor` | Declares the executor URI. Must match the URI in `DefaultExecutorUri`. |
+| `[FileExtension(".dll")]` | `ITestDiscoverer` (optional) | Restricts discovery to sources with this extension. Without this, the discoverer is probed for all extension types. |
+
+The URI follows the convention `executor://<AdapterName>/<version>` (for example, `executor://MyFrameworkAdapter/v1`).
+
+## Complete example
+
+The following example combines both interfaces in a single class. This is the pattern used by most adapters.
+
+```csharp
+using Microsoft.VisualStudio.TestPlatform.ObjectModel;
+using Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter;
+using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
+
+[ExtensionUri(Id)]
+[DefaultExecutorUri(Id)]
+[FileExtension(".dll")]
+[FileExtension(".exe")]
+public class MyFrameworkAdapter : ITestDiscoverer, ITestExecutor
+{
+    public const string Id = "executor://MyFrameworkAdapter/v1";
+    public static readonly Uri Uri = new Uri(Id);
+
+    private bool _cancelled;
+
+    // ── Discovery ────────────────────────────────────────────────────
+
+    public void DiscoverTests(
+        IEnumerable<string> sources,
+        IDiscoveryContext discoveryContext,
+        IMessageLogger logger,
+        ITestCaseDiscoverySink discoverySink)
+    {
+        foreach (var source in sources)
+        {
+            logger.SendMessage(TestMessageLevel.Informational,
+                $"Discovering in {source}");
+
+            foreach (var testInfo in MyFramework.FindTests(source))
+            {
+                // FullyQualifiedName must be unique and stable across runs.
+                var tc = new TestCase(testInfo.FullName, Uri, source)
+                {
+                    DisplayName  = testInfo.DisplayName,
+                    CodeFilePath = testInfo.SourceFile,
+                    LineNumber   = testInfo.LineNumber,
+                };
+
+                discoverySink.SendTestCase(tc);
+            }
+        }
+    }
+
+    // ── Execution (selected tests) ────────────────────────────────────
+
+    public void RunTests(
+        IEnumerable<TestCase> tests,
+        IRunContext runContext,
+        IFrameworkHandle frameworkHandle)
+    {
+        _cancelled = false;
+
+        foreach (var testCase in tests)
+        {
+            if (_cancelled) break;
+
+            frameworkHandle.RecordStart(testCase);
+
+            var result = new TestResult(testCase);
+            try
+            {
+                MyFramework.Run(testCase.FullyQualifiedName, testCase.Source);
+                result.Outcome = TestOutcome.Passed;
+            }
+            catch (Exception ex)
+            {
+                result.Outcome        = TestOutcome.Failed;
+                result.ErrorMessage   = ex.Message;
+                result.ErrorStackTrace = ex.StackTrace;
+            }
+
+            frameworkHandle.RecordEnd(testCase, result.Outcome);
+            frameworkHandle.RecordResult(result);
+        }
+    }
+
+    // ── Execution (sources) ───────────────────────────────────────────
+
+    public void RunTests(
+        IEnumerable<string> sources,
+        IRunContext runContext,
+        IFrameworkHandle frameworkHandle)
+    {
+        _cancelled = false;
+
+        // Apply test case filter if one was specified.
+        var filter = runContext.GetTestCaseFilter(
+            supportedProperties: null,
+            propertyProvider: _ => null);
+
+        foreach (var source in sources)
+        {
+            foreach (var testInfo in MyFramework.FindTests(source))
+            {
+                if (_cancelled) break;
+
+                var testCase = new TestCase(testInfo.FullName, Uri, source);
+
+                if (filter != null &&
+                    !filter.MatchTestCase(testCase, p => testCase.GetPropertyValue(
+                        TestProperty.Find(p))))
+                {
+                    continue; // filtered out
+                }
+
+                frameworkHandle.RecordStart(testCase);
+
+                var result = new TestResult(testCase);
+                try
+                {
+                    MyFramework.Run(testInfo.FullName, source);
+                    result.Outcome = TestOutcome.Passed;
+                }
+                catch (Exception ex)
+                {
+                    result.Outcome         = TestOutcome.Failed;
+                    result.ErrorMessage    = ex.Message;
+                    result.ErrorStackTrace = ex.StackTrace;
+                }
+
+                frameworkHandle.RecordEnd(testCase, result.Outcome);
+                frameworkHandle.RecordResult(result);
+            }
+        }
+    }
+
+    public void Cancel() => _cancelled = true;
+}
+```
+
+## The TestCase object
+
+`TestCase` carries all identifying information for a single test.
+
+| Property | Type | Description |
+|---|---|---|
+| `FullyQualifiedName` | `string` | Unique, stable identifier. Used to correlate discovery and execution results. |
+| `ExecutorUri` | `Uri` | URI of the `ITestExecutor` that can run this test. |
+| `Source` | `string` | Full path to the source assembly containing the test. |
+| `DisplayName` | `string` | Human-readable name shown in the IDE. Defaults to `FullyQualifiedName` if not set. |
+| `Id` | `Guid` | Deterministic GUID derived from `FullyQualifiedName` and `Source`. Do not set manually. |
+| `CodeFilePath` | `string?` | Source file where the test method is defined (for "Go to source" support). |
+| `LineNumber` | `int` | Line number within `CodeFilePath`. |
+| `Properties` | property bag | Custom key/value pairs. Extend the `TestCase` with adapter-specific data. |
+
+## IFrameworkHandle methods
+
+`IFrameworkHandle` is passed to both `RunTests` overloads. Use it to report test lifecycle events and results.
+
+| Method | When to call |
+|---|---|
+| `RecordStart(TestCase)` | Immediately before beginning to run a test case. Triggers `TestCaseStart` events in data collectors. |
+| `RecordEnd(TestCase, TestOutcome)` | Immediately after the test case finishes, regardless of outcome. Triggers `TestCaseEnd` events in data collectors. |
+| `RecordResult(TestResult)` | After `RecordEnd`. Sends the full test result (outcome, error, duration, attachments) to the runner. |
+| `RecordAttachments(IList<AttachmentSet>)` | Attach files (logs, screenshots) at the run level. |
+
+<Note>
+Always call `RecordStart` before `RecordEnd`, and `RecordEnd` before `RecordResult`. The data collector relies on this ordering to correctly associate attachments with the right test case.
+</Note>
+
+## Data-driven tests
+
+For a single test case that runs against multiple data values, you have two options:
+
+1. **Single `TestCase`, multiple `TestResult`s** — post `RecordStart` / `RecordEnd` / `RecordResult` for each data row, all associated with the same `TestCase` object. Visual Studio Test Explorer aggregates these into a single entry with a per-row summary.
+
+2. **Separate `TestCase` per row** — create a distinct `TestCase` with a unique `FullyQualifiedName` for each data value. Each appears as an independent entry in Test Explorer.
+
+MSTest uses option 1 for `[DataRow]` and `[DynamicData]` tests.
+
+## Filtering support
+
+When the user passes `--filter "Category=Smoke"`, the testhost provides a filter expression through `IRunContext.GetTestCaseFilter`. Register the custom `TestProperty` instances your adapter supports, then check each test case:
+
+```csharp
+static readonly TestProperty PriorityProperty = TestProperty.Register(
+    "MyAdapter.Priority", "Priority", typeof(int),
+    TestPropertyAttributes.Hidden, typeof(TestCase));
+
+// In RunTests:
+var supported = new Dictionary<string, TestProperty>(
+    StringComparer.OrdinalIgnoreCase)
+{
+    [PriorityProperty.Label] = PriorityProperty
+};
+
+var filterExpression = runContext.GetTestCaseFilter(
+    supported,
+    propertyName =>
+    {
+        supported.TryGetValue(propertyName, out var prop);
+        return prop;
+    });
+
+foreach (var testCase in testCases)
+{
+    if (filterExpression != null &&
+        !filterExpression.MatchTestCase(testCase, p =>
+        {
+            supported.TryGetValue(p, out var prop);
+            return testCase.GetPropertyValue(prop);
+        }))
+    {
+        continue; // filtered out
+    }
+
+    // run the test
+}
+```
+
+## Adapter-specific settings
+
+Provide user-configurable settings via a `runsettings` XML section by implementing `ISettingsProvider`:
+
+```csharp
+[SettingsName("MyAdapter")]
+public class MyAdapterSettingsProvider : ISettingsProvider
+{
+    public int TraceLevel { get; private set; }
+    public bool PublishData { get; private set; }
+
+    public void Load(XmlReader reader)
+    {
+        // reader is positioned at the <MyAdapter> element
+        if (reader.Read() && reader.Name == "TraceLevel")
+            TraceLevel = reader.ReadElementContentAsInt();
+        if (reader.Read() && reader.Name == "PublishData")
+            PublishData = reader.ReadElementContentAsBoolean();
+    }
+}
+```
+
+The corresponding `runsettings` section:
+
+```xml
+<RunSettings>
+  <RunConfiguration>
+    <TargetPlatform>x64</TargetPlatform>
+  </RunConfiguration>
+  <MyAdapter>
+    <TraceLevel>4</TraceLevel>
+    <PublishData>true</PublishData>
+  </MyAdapter>
+</RunSettings>
+```
+
+The test platform calls `Load` with the `<MyAdapter>` subtree before discovery or execution begins.
+
+## Development workflow
+
+<Steps>
+  <Step title="Create a class library">
+    Create a .NET Standard 2.0 (or multi-targeted) class library. Name it `*.TestAdapter` so VSTest discovers it automatically.
+
+    ```bash
+    dotnet new classlib -n MyFramework.TestAdapter
+    ```
+  </Step>
+
+  <Step title="Add the ObjectModel reference">
+    ```xml
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel"
+                      Version="18.0.0"
+                      PrivateAssets="All" />
+    ```
+  </Step>
+
+  <Step title="Implement ITestDiscoverer and ITestExecutor">
+    Create a class (or two separate classes) and apply the required attributes. See the [complete example](#complete-example) above.
+  </Step>
+
+  <Step title="Test locally with vstest.console">
+    Build and copy the adapter next to your test DLL, then run:
+
+    ```bash
+    vstest.console.exe MyTests.dll --testadapterpath:"." --listtests
+    vstest.console.exe MyTests.dll --testadapterpath:"."
+    ```
+  </Step>
+
+  <Step title="Package and publish">
+    Ship the adapter as a NuGet package. Visual Studio automatically discovers adapters that arrive as package references whose output DLL name matches `*.TestAdapter.dll`.
+  </Step>
+</Steps>
+
+## Specifying adapters
+
+You can provide adapters to VSTest through several mechanisms:
+
+<Tabs>
+  <Tab title="CLI switch">
+    ```bash
+    vstest.console.exe tests.dll /testadapterpath:"C:\Adapters\"
+    ```
+  </Tab>
+  <Tab title="RunSettings">
+    ```xml
+    <RunSettings>
+      <RunConfiguration>
+        <TestAdaptersPaths>C:\Adapters;Adapters;%TEMP%\Adapters</TestAdaptersPaths>
+      </RunConfiguration>
+    </RunSettings>
+    ```
+  </Tab>
+  <Tab title="NuGet package">
+    In Visual Studio, adapters that arrive as NuGet package references with output DLLs named `*.TestAdapter.dll` are picked up automatically — no path configuration required.
+  </Tab>
+</Tabs>

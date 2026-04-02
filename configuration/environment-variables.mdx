@@ -1,0 +1,141 @@
+---
+title: "Environment Variables"
+description: "Reference for all VSTest environment variables controlling connections, diagnostics, debugging, crash dumps, feature flags, telemetry, and performance."
+keywords: ["environment variables", "vstest", "configuration", "debugging", "diagnostics"]
+---
+
+VSTest reads a number of environment variables to configure connections, enable debugging, control logging, manage crash dumps, toggle features, and tune performance. Set these variables in your shell, CI pipeline, or test launch profile before running your tests.
+
+<Note>
+Most debug-enable variables are activated by setting them to **any non-empty value**. Feature-disable variables typically require `1` or any non-zero value. Paths should use the path separator appropriate for your operating system.
+</Note>
+
+## Connection and timeout
+
+| Variable | Description | Default | Example |
+|---|---|---|---|
+| `VSTEST_CONNECTION_TIMEOUT` | Timeout in **seconds** for establishing connections between vstest.console, testhost, and datacollector. Increase this on slow machines or when network latency causes timeouts. | `90` | `VSTEST_CONNECTION_TIMEOUT=120` |
+| `VSTEST_TESTHOST_SHUTDOWN_TIMEOUT` | Time in **milliseconds** to wait for testhost to shut down gracefully before forcefully terminating it. | `100` | `VSTEST_TESTHOST_SHUTDOWN_TIMEOUT=500` |
+
+## Diagnostics and logging
+
+| Variable | Description | Default | Example |
+|---|---|---|---|
+| `VSTEST_DIAG` | Enables diagnostic logging and sets the path to the log file. Equivalent to the `--diag` command-line parameter. | — | `VSTEST_DIAG=C:\temp\logs\vstest.log` |
+| `VSTEST_DIAG_VERBOSITY` | Verbosity level for diagnostic logging when `VSTEST_DIAG` is set. Valid values: `Verbose`, `Info`, `Warning`, `Error`. | `Verbose` | `VSTEST_DIAG_VERBOSITY=Info` |
+| `VSTEST_LOGFOLDER` | Folder where test logs are written. | — | `VSTEST_LOGFOLDER=C:\TestLogs` |
+
+## Debug variables
+
+These variables pause the respective process on startup and wait for a debugger to attach. Set any of them to a non-empty value to enable.
+
+| Variable | Description | Example |
+|---|---|---|
+| `VSTEST_HOST_DEBUG` | Enables debugging of the testhost process. | `VSTEST_HOST_DEBUG=1` |
+| `VSTEST_HOST_DEBUG_ATTACHVS` | Enables testhost debugging and attempts to attach Visual Studio automatically. Requires the `AttachVS` tool on `PATH`. | `VSTEST_HOST_DEBUG_ATTACHVS=1` |
+| `VSTEST_HOST_NATIVE_DEBUG` | Enables native (unmanaged) debugging of the testhost process. | `VSTEST_HOST_NATIVE_DEBUG=1` |
+| `VSTEST_RUNNER_DEBUG` | Enables debugging of the test runner (`vstest.console`). | `VSTEST_RUNNER_DEBUG=1` |
+| `VSTEST_RUNNER_DEBUG_ATTACHVS` | Enables runner debugging and attempts to attach Visual Studio automatically. Requires the `AttachVS` tool on `PATH`. | `VSTEST_RUNNER_DEBUG_ATTACHVS=1` |
+| `VSTEST_RUNNER_NATIVE_DEBUG` | Enables native (unmanaged) debugging of the test runner. | `VSTEST_RUNNER_NATIVE_DEBUG=1` |
+| `VSTEST_DATACOLLECTOR_DEBUG` | Enables debugging of data collector processes. | `VSTEST_DATACOLLECTOR_DEBUG=1` |
+| `VSTEST_DATACOLLECTOR_DEBUG_ATTACHVS` | Enables data collector debugging and attempts to attach Visual Studio automatically. | `VSTEST_DATACOLLECTOR_DEBUG_ATTACHVS=1` |
+| `VSTEST_BLAMEDATACOLLECTOR_DEBUG` | Enables debugging of the blame data collector. | `VSTEST_BLAMEDATACOLLECTOR_DEBUG=1` |
+| `VSTEST_DUMPTOOL_DEBUG` | Enables debugging of dump collection tools. | `VSTEST_DUMPTOOL_DEBUG=1` |
+| `VSTEST_DEBUG_ATTACHVS_PATH` | Path to the `AttachVS` tool when it is not on `PATH`. | `VSTEST_DEBUG_ATTACHVS_PATH=C:\path\to\AttachVS.exe` |
+| `VSTEST_DEBUG_NOBP` | Set to `1` to disable breakpoints on executable entry points. Useful for smoother debugging when using `AttachVS`. | `VSTEST_DEBUG_NOBP=1` |
+
+## Crash dump and blame collection
+
+| Variable | Description | Example |
+|---|---|---|
+| `VSTEST_DUMP_PATH` | Overrides the default directory where crash dumps are stored. Setting this disables automatic dump upload via attachments. | `VSTEST_DUMP_PATH=C:\CrashDumps` |
+| `VSTEST_DUMP_TEMP_PATH` | Temporary directory for dump collection. Falls back to `AGENT_TEMPDIRECTORY`, then the system temp directory. | `VSTEST_DUMP_TEMP_PATH=C:\temp\dumps` |
+| `VSTEST_DUMP_FORCEPROCDUMP` | Forces the use of ProcDump for crash dump collection. Set to any non-empty value to enable. | `VSTEST_DUMP_FORCEPROCDUMP=1` |
+| `VSTEST_DUMP_FORCENETDUMP` | Forces the use of `dotnet-dump` for crash dump collection. **Removed in version 18.5** — dump tool selection is now automatic. | `VSTEST_DUMP_FORCENETDUMP=1` |
+| `VSTEST_DUMP_PROCDUMPARGUMENTS` | Custom arguments passed to ProcDump when collecting dumps. | `VSTEST_DUMP_PROCDUMPARGUMENTS=-e 1 -g -t -ma` |
+| `VSTEST_DUMP_PROCDUMPADDITIONALARGUMENTS` | Additional arguments appended to the ProcDump command line. | `VSTEST_DUMP_PROCDUMPADDITIONALARGUMENTS=-r` |
+
+## Feature control
+
+These variables disable specific VSTest features. Set them to `1` (or any non-zero value) to disable the feature.
+
+| Variable | Description | Added |
+|---|---|---|
+| `VSTEST_DISABLE_ARTIFACTS_POSTPROCESSING` | Disables artifact post-processing. | 17.2-preview, 7.0-preview |
+| `VSTEST_DISABLE_ARTIFACTS_POSTPROCESSING_NEW_SDK_UX` | Disables the new SDK UX for artifact post-processing, reverting to the old output format. Useful when parsing console output and you need to maintain compatibility. | 17.2-preview, 7.0-preview |
+| `VSTEST_DISABLE_FASTER_JSON_SERIALIZATION` | Falls back to standard JSON serialization instead of the faster implementation. | — |
+| `VSTEST_DISABLE_MULTI_TFM_RUN` | Forces all test sources to run under the same target framework and architecture instead of allowing mixed TFMs and architectures simultaneously. | — |
+| `VSTEST_DISABLE_SERIALTESTRUN_DECORATOR` | Disables the `SerialTestRun` decorator. | — |
+| `VSTEST_DISABLE_SHARING_NETFRAMEWORK_TESTHOST` | Disables .NET Framework testhost sharing, returning to the behavior of creating a new testhost when sharing conditions are not met. | — |
+| `VSTEST_DISABLE_STANDARD_OUTPUT_CAPTURING` | Disables capturing of standard output from testhost processes. | — |
+| `VSTEST_DISABLE_STANDARD_OUTPUT_FORWARDING` | Disables forwarding of standard output from testhost processes. | — |
+| `VSTEST_DISABLE_THREADPOOL_SIZE_INCREASE` | Disables the increase to `ThreadPool.SetMinThreads`. Without this increase, testhost connection can be delayed while the thread pool spins up additional threads. | — |
+| `VSTEST_DISABLE_UTF8_CONSOLE_ENCODING` | Disables UTF-8 encoding in console output. Set to `1` to disable. | — |
+| `VSTEST_DISABLE_PROTOCOL_3_VERSION_DOWNGRADE` | Disables automatic downgrade to protocol version 3. | — |
+
+## Telemetry
+
+| Variable | Description | Default | Example |
+|---|---|---|---|
+| `VSTEST_TELEMETRY_OPTEDIN` | Controls telemetry data collection. Set to `1` to opt in; any other value opts out. | — | `VSTEST_TELEMETRY_OPTEDIN=1` |
+| `VSTEST_LOGTELEMETRY` | Enables logging of telemetry data to files. Set to any non-empty value to enable. | — | `VSTEST_LOGTELEMETRY=1` |
+| `VSTEST_LOGTELEMETRY_PATH` | Directory where telemetry log files are written. | — | `VSTEST_LOGTELEMETRY_PATH=C:\TelemetryLogs` |
+
+## Performance
+
+| Variable | Description | Example |
+|---|---|---|
+| `VSTEST_HOSTPRESTART_COUNT` | Number of testhosts to pre-start. Pre-starting testhosts reduces latency when running tests in parallel. | `VSTEST_HOSTPRESTART_COUNT=4` |
+
+## Configuration and paths
+
+| Variable | Description | Default | Example |
+|---|---|---|---|
+| `VSTEST_CONSOLE_PATH` | Path to the `vstest.console` executable. | — | `VSTEST_CONSOLE_PATH=C:\Tools\VSTest\vstest.console.exe` |
+| `VSTEST_IGNORE_DOTNET_ROOT` | When set to a non-zero value, the `DOTNET_ROOT` environment variable is ignored during testhost selection. | `0` | `VSTEST_IGNORE_DOTNET_ROOT=1` |
+| `VSTEST_SKIP_FAKES_CONFIGURATION` | Skips Microsoft Fakes configuration during test execution. Set to `1` to skip. | — | `VSTEST_SKIP_FAKES_CONFIGURATION=1` |
+
+## Build and MSBuild integration
+
+| Variable | Description | Example |
+|---|---|---|
+| `VSTEST_BUILD_DEBUG` | Enables debug output for VSTest MSBuild tasks. | `VSTEST_BUILD_DEBUG=1` |
+| `VSTEST_BUILD_TRACE` | Enables trace output for VSTest MSBuild tasks. | `VSTEST_BUILD_TRACE=1` |
+| `VSTEST_MSBUILD_NOLOGO` | Suppresses the copyright banner when running tests via MSBuild. Set to `1` to suppress. | `VSTEST_MSBUILD_NOLOGO=1` |
+
+## Usage examples
+
+<CodeGroup>
+
+```bash Debugging a test run
+# Enable testhost debugging and increase connection timeout
+export VSTEST_HOST_DEBUG=1
+export VSTEST_CONNECTION_TIMEOUT=300
+dotnet test MyTests.dll
+```
+
+```bash Collecting diagnostics
+# Enable detailed diagnostic logging
+export VSTEST_DIAG=/tmp/vstest.log
+export VSTEST_DIAG_VERBOSITY=Verbose
+dotnet test MyTests.dll
+```
+
+```bash Performance optimization
+# Pre-start testhosts for better parallel performance
+export VSTEST_HOSTPRESTART_COUNT=4
+dotnet test MyTests.dll
+```
+
+```bash Crash dump collection
+# Configure crash dump collection using ProcDump
+export VSTEST_DUMP_PATH=/tmp/CrashDumps
+export VSTEST_DUMP_FORCEPROCDUMP=1
+dotnet test MyTests.dll --collect:"blame;collectdump=true"
+```
+
+</CodeGroup>
+
+<Warning>
+`VSTEST_DUMP_FORCENETDUMP` was removed in version 18.5. The dump tool is now selected automatically. Remove this variable from your environment if you have it set.
+</Warning>

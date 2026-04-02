@@ -1,0 +1,265 @@
+---
+title: "Collecting diagnostic logs"
+description: "Enable diagnostic logging for dotnet test, vstest.console.exe, Azure DevOps, and Visual Studio to capture traces for troubleshooting test platform issues."
+keywords: ["diagnostics", "logging", "diag", "VSTEST_DIAG", "traces", "troubleshooting"]
+---
+
+Diagnostic logging captures detailed traces from all VSTest components — the runner, the testhost, and any data collectors. Enable it whenever you need to investigate test discovery failures, execution errors, or unexpected crashes.
+
+## Log files generated
+
+When diagnostics are enabled, up to three log files are written alongside the base path you specify:
+
+| File | Process | Contents |
+|------|---------|---------|
+| `log.txt` | Runner (`vstest.console.exe`) | Top-level orchestration, command parsing, adapter discovery |
+| `log.host.<timestamp>.txt` | Testhost | Adapter loading, test execution, framework interactions |
+| `log.datacollector.<timestamp>.txt` | Datacollector | Coverage, blame, and any custom collector activity |
+
+The datacollector log is only present when a data collector is active. The testhost log is usually the most useful for diagnosing test failures — it is where adapters load and tests run.
+
+## Enabling logging
+
+<Tabs>
+  <Tab title="dotnet test">
+    Pass the `--diag` flag with a path for the base log file:
+
+    ```bash
+    dotnet test --diag:log.txt
+    ```
+
+    You can also include a subdirectory — VSTest creates it if it does not exist:
+
+    ```bash
+    dotnet test --diag:/tmp/logs/log.txt
+    ```
+
+    To set the verbosity inline:
+
+    ```bash
+    dotnet test --diag:log.txt;tracelevel=verbose
+    ```
+
+    To collect traces from the MSBuild VSTest task, set `VSTEST_BUILD_TRACE` before running:
+
+    ```bash
+    # cmd
+    set VSTEST_BUILD_TRACE=1
+    dotnet test
+
+    # PowerShell
+    $env:VSTEST_BUILD_TRACE = 1
+    dotnet test
+    ```
+
+    After the run, you will find the log files next to `log.txt`:
+
+    ```
+    log.txt
+    log.host.22-08-17_09-32-55_24965_7.txt
+    log.datacollector.22-08-17_09-32-54_50516_1.txt
+    ```
+  </Tab>
+  <Tab title="vstest.console">
+    Use the `/Diag:` switch:
+
+    ```bash
+    vstest.console.exe TestProject1.dll /Diag:log.txt
+    ```
+
+    Combined with a data collector:
+
+    ```bash
+    vstest.console.exe TestProject1.dll /Collect:"Code Coverage" /Diag:log.txt
+    ```
+
+    To set verbosity inline:
+
+    ```bash
+    vstest.console.exe TestProject1.dll --diag:log.txt;tracelevel=verbose
+    ```
+
+    After the run, the log directory contains:
+
+    ```
+    log.txt
+    log.host.22-12-08_12-00-15_88174_7.txt
+    log.datacollector.22-12-08_12-00-14_68705_1.txt
+    ```
+  </Tab>
+  <Tab title="Azure DevOps">
+    ### Using `otherConsoleOptions`
+
+    Pass `/Diag:` directly to the VSTest@2 task, then copy and publish the files as pipeline artifacts:
+
+    ```yaml
+    - task: VSTest@2
+      displayName: "VsTest - testAssemblies"
+      inputs:
+        testAssemblyVer2: |
+          **\*Tests*.dll
+          !**\obj\**
+        otherConsoleOptions: '/Diag:vstestlog.diag'
+
+    - task: CopyFiles@2
+      displayName: Copy vstestlog logs to staging
+      inputs:
+        contents: '**/*vstestlog*.diag'
+        targetFolder: $(Build.ArtifactStagingDirectory)/vstestlog
+      condition: always()
+
+    - task: PublishPipelineArtifact@1
+      displayName: Publish vstestlog log
+      inputs:
+        targetPath: $(Build.ArtifactStagingDirectory)/vstestlog
+        artifactName: vstestlog
+      condition: always()
+    ```
+
+    Download the logs from the **Artifacts** tab of the pipeline run under the `vstestlog` folder.
+
+    ### Using `System.Debug` (parallel execution)
+
+    When tests run in parallel, `otherConsoleOptions` applies to only one agent. Use the `System.Debug` variable instead — it enables `/diag` automatically for every VSTest invocation in the job:
+
+    ```yaml
+    jobs:
+    - job: RunTests
+
+      variables:
+        - name: System.Debug
+          value: true
+
+      steps:
+      - task: VSTest@2
+        displayName: "VsTest - testAssemblies"
+        inputs:
+          testAssemblyVer2: |
+            **\*Tests*.dll
+            !**\obj\**
+
+      - task: CopyFiles@2
+        displayName: Copy vstestlog logs to staging
+        inputs:
+          sourceFolder: $(Agent.TempDirectory)
+          contents: '**/*.diag'
+          targetFolder: $(Build.ArtifactStagingDirectory)/vstestlog
+        condition: always()
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish vstestlog log
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/vstestlog
+          artifactName: vstestlog
+        condition: always()
+    ```
+
+    <Note>
+      `System.Debug` also causes `vstest.console.exe` to print its full command line to the build log, which helps verify that task inputs are translated correctly.
+    </Note>
+  </Tab>
+  <Tab title="Visual Studio">
+    <Steps>
+      <Step title="Open Visual Studio options">
+        Go to **Tools** > **Options**.
+      </Step>
+      <Step title="Set log level to Trace">
+        Select **Test** > **General**. Under **Logging**, change **Logging level** to **Trace (Includes Platform logs)**.
+      </Step>
+      <Step title="Close options and open the Output window">
+        Close the **Options** dialog. Open the **Output** window and select **Tests** from the dropdown.
+      </Step>
+      <Step title="Run your tests">
+        Run your tests normally. The Output window displays a path like:
+
+        ```
+        C:\Users\johndoe\AppData\Local\Temp\TestPlatformLogs\2022_07_14_15_24_06_19400
+        ```
+      </Step>
+      <Step title="Collect the log files">
+        Open the folder path shown in the Output window and create a zip of all files inside. Include the full content of the **Tests** output window in your report.
+      </Step>
+    </Steps>
+
+    <Warning>
+      Visual Studio diagnostic logs may contain sensitive information such as file paths and project names. Review the contents before sharing. Use the **Send Feedback** button in Visual Studio to attach logs privately — do not paste private details into a public issue title.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Using environment variables
+
+Since v17.2.0, you can enable diagnostics without modifying your command line by setting environment variables. This is useful for IDE-driven test runs and CI environments where command arguments are not easily customised.
+
+```bash
+# cmd
+set VSTEST_DIAG=C:\temp\logs\vstest.log
+set VSTEST_DIAG_VERBOSITY=Verbose
+dotnet test
+
+# PowerShell
+$env:VSTEST_DIAG = "C:\temp\logs\vstest.log"
+$env:VSTEST_DIAG_VERBOSITY = "Verbose"
+dotnet test
+
+# bash / Linux / macOS
+export VSTEST_DIAG=/tmp/logs/vstest.log
+export VSTEST_DIAG_VERBOSITY=Info
+dotnet test
+```
+
+`VSTEST_DIAG` is equivalent to passing `--diag` on the command line and produces the same set of log files.
+
+## Verbosity levels
+
+Control how much detail is written to the log files with `VSTEST_DIAG_VERBOSITY` or the `tracelevel` inline option. The default is `Verbose`.
+
+| Level | What is logged |
+|-------|---------------|
+| `Verbose` | All trace messages — most detailed, largest files |
+| `Info` | Informational messages and above |
+| `Warning` | Warnings and errors only |
+| `Error` | Errors only — smallest files |
+
+Allowed values for the inline `tracelevel` switch are: `off`, `error`, `warning`, `info`, and `verbose`.
+
+## Config-file based tracing
+
+For IDE scenarios where you cannot pass command-line flags, create a `vstest.console.exe.config` file in the same directory as `vstest.console.exe` (a similar `testhost.exe.config` works for the testhost):
+
+```bash
+where vstest.console
+# d:\tmp\vstest.console.exe
+```
+
+Create `d:\tmp\vstest.console.exe.config` with:
+
+```xml
+<configuration>
+  <system.diagnostics>
+    <sources>
+      <source name="TpTrace"
+        switchName="sourceSwitch"
+        switchType="System.Diagnostics.SourceSwitch">
+        <listeners>
+          <add name="logfile"/>
+          <remove name="Default"/>
+        </listeners>
+      </source>
+    </sources>
+    <switches>
+      <add name="sourceSwitch" value="All"/>
+    </switches>
+    <sharedListeners>
+      <add name="logfile"
+        type="System.Diagnostics.TextWriterTraceListener"
+        initializeData="d:\tmp\log.txt">
+        <filter type="System.Diagnostics.EventTypeFilter"
+          initializeData="Verbose"/>
+      </add>
+    </sharedListeners>
+  </system.diagnostics>
+</configuration>
+```
+
+This captures all verbose traces to `d:\tmp\log.txt` without changing any command line.

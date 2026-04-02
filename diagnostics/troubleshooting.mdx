@@ -1,0 +1,267 @@
+---
+title: "Troubleshooting"
+description: "Solutions and guidance for common VSTest issues including test discovery failures, connection timeouts, testhost crashes, and framework mismatches."
+keywords: ["troubleshooting", "test discovery", "connection timeout", "testhost crash", "parallel tests", "framework mismatch"]
+---
+
+Use this page to diagnose and fix common VSTest problems. For detailed log collection steps see [Collecting diagnostic logs](/diagnostics/collecting-logs). For crash and hang dump collection see [Crash dumps & blame collection](/diagnostics/crash-dumps).
+
+<AccordionGroup>
+  <Accordion title="Tests not discovered">
+    If `dotnet test` or `vstest.console.exe` reports zero tests found, the cause is almost always one of:
+
+    - The test adapter for your framework (MSTest, xUnit, NUnit) is not present in the output directory.
+    - Your test method or class does not follow the naming or attribute conventions expected by the adapter.
+    - The test assembly targets a different architecture or framework than the runner.
+
+    **Check the adapter is installed**
+
+    Verify the relevant NuGet package is referenced in your test project:
+
+    | Framework | Required package |
+    |-----------|-----------------|
+    | MSTest | `MSTest.TestAdapter` |
+    | xUnit | `xunit.runner.visualstudio` |
+    | NUnit | `NUnit3TestAdapter` |
+
+    **Enable diagnostic logging to see adapter discovery**
+
+    The runner log (`log.txt`) lists every adapter it finds. If none appear, the adapter binary is missing from the output directory.
+
+    ```bash
+    dotnet test --diag:log.txt
+    ```
+
+    Search `log.txt` for `TestAdapterPath` or `Loaded adapter` to see what was discovered.
+
+    <Tip>
+      If you are using a custom `--test-adapter-path`, verify the path is correct and that the adapter DLL exists there. Run `dotnet test --verbosity diagnostic` to print the full adapter search paths.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="Connection timeouts between components">
+    VSTest uses TCP to connect the runner, testhost, and datacollector. On slow or heavily loaded machines these connections can time out before the handshake completes.
+
+    The default timeout is **90 seconds**. Increase it with the `VSTEST_CONNECTION_TIMEOUT` environment variable (value in seconds):
+
+    ```bash
+    # cmd
+    set VSTEST_CONNECTION_TIMEOUT=300
+    dotnet test
+
+    # PowerShell
+    $env:VSTEST_CONNECTION_TIMEOUT = 300
+    dotnet test
+
+    # bash
+    export VSTEST_CONNECTION_TIMEOUT=300
+    dotnet test
+    ```
+
+    <Tip>
+      Connection timeouts on CI agents are often caused by antivirus scanning or security software intercepting the loopback TCP connection. Check the agent's security software configuration if increasing the timeout alone does not help.
+    </Tip>
+
+    You can also control how long the runner waits for testhost to shut down gracefully:
+
+    ```bash
+    set VSTEST_TESTHOST_SHUTDOWN_TIMEOUT=500
+    ```
+
+    The default is 100 milliseconds. Increase this if you see testhost processes being forcefully terminated before they finish cleanup.
+  </Accordion>
+
+  <Accordion title="Testhost crashes or exits unexpectedly">
+    When the testhost process terminates without returning results, VSTest reports an error but gives no indication of which test caused the crash.
+
+    **Step 1 — Enable Blame to identify the offending test**
+
+    ```bash
+    dotnet test --blame
+    ```
+
+    This writes a `Sequence_<guid>.xml` file to `TestResults/`. The last `<Test>` entry is the test that was running at the time of the crash.
+
+    **Step 2 — Collect a crash dump for deeper analysis**
+
+    ```bash
+    dotnet test --blame-crash --blame-crash-dump-type full
+    ```
+
+    The dump file path is printed in the `Attachments:` section of the output. Load the `.dmp` file in WinDbg, Visual Studio, or `dotnet-dump analyze` to inspect the call stack.
+
+    **Step 3 — Collect diagnostic logs alongside the dump**
+
+    ```bash
+    dotnet test --diag:log.txt --blame-crash --blame-crash-dump-type full
+    ```
+
+    <Tip>
+      If the crash happens during testhost startup before Blame can attach, use ProcDump as a machine-wide JIT debugger. See [Crash dumps & blame collection](/diagnostics/crash-dumps#machine-wide-procdump-as-jit-debugger) for instructions.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="Parallel test failures and flaky tests">
+    Tests that pass in isolation but fail when run in parallel typically have shared mutable state — static fields, shared files, databases, or environment variables that are modified by multiple tests concurrently.
+
+    **Diagnose with sequential execution first**
+
+    Run without parallelism to confirm the failure disappears:
+
+    ```bash
+    dotnet test -- RunConfiguration.MaxCpuCount=1
+    ```
+
+    If tests pass sequentially, the issue is a race condition or shared state.
+
+    **Common sources of shared state**
+
+    - Static fields or singletons not reset between tests
+    - Shared test databases or external services
+    - Environment variables set in one test and read in another
+    - Shared temporary files or directories
+
+    <Tip>
+      Use test framework isolation features: xUnit's `IClassFixture` / `ICollectionFixture`, NUnit's `[SetUp]` / `[TearDown]`, or MSTest's `[TestInitialize]` / `[TestCleanup]` to scope state to individual tests. Avoid `static` fields in test classes.
+    </Tip>
+
+    **Disable standard output capturing if logs are missing**
+
+    If test output is missing during parallel runs, you can disable output capturing to debug:
+
+    ```bash
+    set VSTEST_DISABLE_STANDARD_OUTPUT_CAPTURING=1
+    dotnet test
+    ```
+  </Accordion>
+
+  <Accordion title="Framework or platform mismatch">
+    VSTest reports an error similar to `No test is available in ... Make sure test project has a platform and framework version compatible with the current runtime` when the test assembly targets a different architecture (x86 / x64 / ARM64) or .NET version than the runner.
+
+    **Check your target framework and platform**
+
+    Verify your `.csproj` targets match what you are running:
+
+    ```xml
+    <PropertyGroup>
+      <TargetFramework>net8.0</TargetFramework>
+      <PlatformTarget>x64</PlatformTarget>
+    </PropertyGroup>
+    ```
+
+    **Force a specific architecture in vstest.console**
+
+    ```bash
+    vstest.console.exe TestProject.dll /Platform:x64
+    vstest.console.exe TestProject.dll /Platform:x86
+    ```
+
+    **Disable multi-TFM run grouping**
+
+    If you are running assemblies with different target frameworks and want them all to use the same runtime, set:
+
+    ```bash
+    set VSTEST_DISABLE_MULTI_TFM_RUN=1
+    dotnet test
+    ```
+
+    <Tip>
+      Enable diagnostic logging and check `log.host.<timestamp>.txt` for `Unable to find` or `RuntimeFramework` messages — these confirm a framework resolution failure.
+    </Tip>
+
+    **DOTNET_ROOT conflicts**
+
+    If your environment sets `DOTNET_ROOT` to a custom SDK location and testhost fails to start, set `VSTEST_IGNORE_DOTNET_ROOT=1` to make VSTest use its own SDK discovery instead:
+
+    ```bash
+    set VSTEST_IGNORE_DOTNET_ROOT=1
+    dotnet test
+    ```
+  </Accordion>
+
+  <Accordion title="Slow test runs">
+    **Pre-start testhosts for parallel runs**
+
+    VSTest can pre-start testhost processes before tests are dispatched, reducing the latency of parallel execution:
+
+    ```bash
+    set VSTEST_HOSTPRESTART_COUNT=4
+    dotnet test
+    ```
+
+    Set this to the number of parallel workers you expect to use.
+
+    **Check parallelism configuration in runsettings**
+
+    Make sure your runsettings is not accidentally serialising execution:
+
+    ```xml
+    <RunSettings>
+      <RunConfiguration>
+        <MaxCpuCount>0</MaxCpuCount>
+      </RunConfiguration>
+    </RunSettings>
+    ```
+
+    `MaxCpuCount=0` uses all available logical processors. `MaxCpuCount=1` serialises all tests.
+
+    <Tip>
+      Use `--diag:log.txt` and check `log.txt` for lines containing `testhost` start times. A large gap between testhost starts indicates that pre-starting or increasing `MaxCpuCount` will help.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="Debug environment variables reference">
+    These environment variables pause the relevant VSTest process at startup and wait for a debugger to attach. They are intended for debugging the test platform itself, not your test code.
+
+    | Variable | Process paused | Description |
+    |----------|---------------|-------------|
+    | `VSTEST_RUNNER_DEBUG=1` | `vstest.console.exe` | Waits for debugger before processing commands |
+    | `VSTEST_HOST_DEBUG=1` | `testhost.exe` / `dotnet exec testhost.dll` | Waits for debugger before loading adapters |
+    | `VSTEST_DATACOLLECTOR_DEBUG=1` | Datacollector process | Waits for debugger before collecting data |
+    | `VSTEST_BLAMEDATACOLLECTOR_DEBUG=1` | Blame datacollector | Waits for debugger in the Blame collector |
+    | `VSTEST_DUMPTOOL_DEBUG=1` | Dump collection tool | Waits for debugger in the dump helper |
+
+    **Auto-attach variants**
+
+    The `_ATTACHVS` variants attempt to automatically attach Visual Studio. They require the `AttachVS` tool to be on `PATH` (it can be built from the vstest repository):
+
+    | Variable | Description |
+    |----------|-------------|
+    | `VSTEST_RUNNER_DEBUG_ATTACHVS=1` | Runner — auto-attach Visual Studio |
+    | `VSTEST_HOST_DEBUG_ATTACHVS=1` | Testhost — auto-attach Visual Studio |
+    | `VSTEST_DATACOLLECTOR_DEBUG_ATTACHVS=1` | Datacollector — auto-attach Visual Studio |
+
+    Set `VSTEST_DEBUG_NOBP=1` to suppress the initial breakpoint at the entry point, which gives a smoother attach experience when using `AttachVS`.
+
+    **Example: debug the testhost process**
+
+    ```bash
+    set VSTEST_HOST_DEBUG=1
+    dotnet test MyTests.dll
+    ```
+
+    The runner prints the testhost process ID and waits:
+
+    ```
+    Host debugging is enabled. Please attach debugger to testhost process to continue.
+    ```
+
+    Attach your debugger to the printed process ID, then resume execution.
+
+    <Tip>
+      Increase `VSTEST_CONNECTION_TIMEOUT` when using debug variables, otherwise the runner may time out waiting for the paused process to respond.
+    </Tip>
+  </Accordion>
+</AccordionGroup>
+
+## Getting help
+
+If you cannot resolve your issue using this guide:
+
+1. Collect diagnostic logs using `--diag:log.txt` and, if the testhost crashed, a blame dump using `--blame-crash`.
+2. Check [existing issues on GitHub](https://github.com/microsoft/vstest/issues) to see if the problem has already been reported.
+3. Open a new issue at [github.com/microsoft/vstest/issues](https://github.com/microsoft/vstest/issues). Include:
+   - The full command you ran
+   - The `log.txt`, `log.host.<timestamp>.txt`, and `log.datacollector.<timestamp>.txt` files (attached, not pasted inline)
+   - Your .NET SDK version (`dotnet --version`) and OS
+   - The test framework and adapter versions from your `.csproj`

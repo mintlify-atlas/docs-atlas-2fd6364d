@@ -1,0 +1,332 @@
+---
+title: "Running Tests"
+description: "Run, filter, and configure .NET test execution with dotnet test and vstest.console.exe."
+---
+
+VSTest exposes two command-line interfaces: `dotnet test` (part of the .NET SDK) and `vstest.console.exe` (the standalone runner). Both drive the same underlying engine and accept overlapping options — the syntax differs slightly between them.
+
+---
+
+## Choosing a CLI
+
+<Tabs>
+  <Tab title="dotnet test">
+    `dotnet test` is the recommended entry point for SDK-style projects. It builds your project before running and works directly with `.csproj` and `.sln` files.
+
+    ```bash
+    # Run all tests in the current directory
+    dotnet test
+
+    # Target a specific project or solution
+    dotnet test ./MyTests/MyTests.csproj
+    dotnet test MySolution.sln
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    `vstest.console.exe` operates on pre-built test assemblies. Use it when you need fine-grained control, when running in environments without the .NET SDK, or when integrating with custom build pipelines.
+
+    ```bash
+    # Run a single test assembly
+    vstest.console.exe MyTests.dll
+
+    # Run multiple assemblies
+    vstest.console.exe MyTests.dll IntegrationTests.dll
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Filtering tests
+
+Use filters to run a targeted subset of tests. The filter expression syntax is identical for both CLIs — only the flag name differs.
+
+<Tabs>
+  <Tab title="dotnet test">
+    ```bash
+    dotnet test --filter <Expression>
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    ```bash
+    vstest.console.exe MyTests.dll --testcasefilter:<Expression>
+    ```
+  </Tab>
+</Tabs>
+
+### Filter expression syntax
+
+An expression takes the form `<property><operator><value>`. Expressions can be combined with `|` (OR) and `&` (AND), and grouped with parentheses.
+
+| Operator | Meaning              |
+| -------- | -------------------- |
+| `=`      | Exact match          |
+| `!=`     | Exact not-match      |
+| `~`      | Contains             |
+| `!~`     | Does not contain     |
+
+An expression with no operator is treated as a `contains` match on `FullyQualifiedName` (vstest 15.1+).
+
+### Supported properties by framework
+
+| Framework | Supported properties |
+| --------- | -------------------- |
+| MSTest    | `FullyQualifiedName`, `Name`, `ClassName`, `Priority`, `TestCategory` |
+| xUnit     | `FullyQualifiedName`, `DisplayName`, `Traits` |
+| NUnit     | `FullyQualifiedName`, `Name`, `Priority`, `TestCategory`, `Category`, `Property` |
+
+### Filter examples
+
+<CodeGroup>
+
+```bash By name (contains)
+dotnet test --filter Name~TestMethod1
+```
+
+```bash By exact fully-qualified name
+dotnet test --filter FullyQualifiedName=MSTestNamespace.UnitTestClass1.TestMethod1
+```
+
+```bash By category
+dotnet test --filter TestCategory=CategoryA
+```
+
+```bash By priority
+dotnet test --filter Priority=3
+```
+
+```bash Combined with OR
+dotnet test --filter "FullyQualifiedName~UnitTestClass1|TestCategory=CategoryA"
+```
+
+```bash Combined with AND
+dotnet test --filter "FullyQualifiedName~UnitTestClass1&TestCategory=CategoryA"
+```
+
+```bash Grouped expression
+dotnet test --filter "(FullyQualifiedName~UnitTestClass1&TestCategory=CategoryA)|Priority=1"
+```
+
+</CodeGroup>
+
+<Note>
+  All filter lookups are case-insensitive. To use characters with special meaning in filter expressions (`\`, `(`, `)`, `&`, `|`, `=`, `!`, `~`), prefix them with a backslash. For example, use `\(` to match a literal parenthesis.
+</Note>
+
+---
+
+## Specifying a settings file
+
+A `.runsettings` file lets you configure the test run — parallelism, data collectors, environment variables, adapter settings, and more.
+
+<Tabs>
+  <Tab title="dotnet test">
+    ```bash
+    dotnet test --settings my.runsettings
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    ```bash
+    vstest.console.exe MyTests.dll /settings:my.runsettings
+    ```
+  </Tab>
+</Tabs>
+
+You can also pass individual runsettings values directly on the command line without creating a file. Place them after `--` at the end of the command:
+
+```bash
+dotnet test -- MSTest.MapInconclusiveToFailed=True MSTest.DeploymentEnabled=False
+```
+
+This is equivalent to a `.runsettings` file containing:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+  <MSTest>
+    <MapInconclusiveToFailed>True</MapInconclusiveToFailed>
+    <DeploymentEnabled>False</DeploymentEnabled>
+  </MSTest>
+</RunSettings>
+```
+
+Inline runsettings arguments take precedence over values in a `--settings` file.
+
+---
+
+## Configuring a logger
+
+Loggers write test results to a file or external service. The built-in `trx` logger produces a Visual Studio-compatible XML results file.
+
+<Tabs>
+  <Tab title="dotnet test">
+    ```bash
+    # Write TRX results file
+    dotnet test --logger "trx;LogFileName=results.trx"
+
+    # Console logger with detailed output
+    dotnet test --logger "console;verbosity=detailed"
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    ```bash
+    vstest.console.exe MyTests.dll /logger:trx;LogFileName=results.trx
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Collecting data
+
+Data collectors attach to the test run to gather diagnostics such as code coverage, blame crash dumps, and custom metrics.
+
+<Tabs>
+  <Tab title="dotnet test">
+    ```bash
+    # Collect code coverage
+    dotnet test --collect:"Code Coverage"
+
+    # Collect blame data for crash diagnosis
+    dotnet test --collect:"blame"
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    ```bash
+    vstest.console.exe MyTests.dll /collect:"Code Coverage"
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Targeting a framework or platform
+
+<Tabs>
+  <Tab title="dotnet test">
+    ```bash
+    # Run against a specific target framework
+    dotnet test --framework net8.0
+
+    # Run against .NET Framework
+    dotnet test --framework net472
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    ```bash
+    # Target framework
+    vstest.console.exe MyTests.dll /Framework:.NETCoreApp,Version=v8.0
+
+    # Target platform architecture
+    vstest.console.exe MyTests.dll /Platform:x64
+    ```
+  </Tab>
+</Tabs>
+
+<CodeGroup>
+
+```bash x64 (dotnet test)
+dotnet test --arch x64
+```
+
+```bash x86 (dotnet test)
+dotnet test --arch x86
+```
+
+```bash x64 (vstest.console.exe)
+vstest.console.exe MyTests.dll /Platform:x64
+```
+
+```bash x86 (vstest.console.exe)
+vstest.console.exe MyTests.dll /Platform:x86
+```
+
+</CodeGroup>
+
+---
+
+## Running tests in parallel
+
+Parallelism is configured via `.runsettings`. Set `MaxCpuCount` in the `RunConfiguration` node:
+
+```xml my.runsettings
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+  <RunConfiguration>
+    <!-- Use all available logical processors -->
+    <MaxCpuCount>0</MaxCpuCount>
+  </RunConfiguration>
+</RunSettings>
+```
+
+Then pass the file to either CLI:
+
+<CodeGroup>
+
+```bash dotnet test
+dotnet test --settings my.runsettings
+```
+
+```bash vstest.console.exe
+vstest.console.exe MyTests.dll /settings:my.runsettings
+```
+
+</CodeGroup>
+
+A `MaxCpuCount` value of `0` uses all available logical cores. Set it to a positive integer to cap the number of parallel workers.
+
+---
+
+## Enabling diagnostic logs
+
+<Tip>
+  When a test run fails unexpectedly — missing adapters, testhost crashes, or environment issues — enable diagnostic logging with `--diag`. The output file contains the full internal trace of the VSTest runner and is the most effective first step for troubleshooting.
+</Tip>
+
+<Tabs>
+  <Tab title="dotnet test">
+    ```bash
+    dotnet test --diag logs/vstest.log
+    ```
+  </Tab>
+  <Tab title="vstest.console.exe">
+    ```bash
+    vstest.console.exe MyTests.dll /diag:logs/vstest.log
+    ```
+  </Tab>
+</Tabs>
+
+The log file captures adapter discovery, testhost startup, message traffic, and any unhandled exceptions from the runner process.
+
+---
+
+## Quick reference
+
+| Goal | `dotnet test` | `vstest.console.exe` |
+| ---- | ------------- | -------------------- |
+| Filter tests | `--filter <expr>` | `--testcasefilter:<expr>` |
+| Use a settings file | `--settings <file>` | `/settings:<file>` |
+| Set a logger | `--logger <uri>` | `/logger:<uri>` |
+| Collect data | `--collect "<name>"` | `/collect:"<name>"` |
+| Target framework | `--framework <tfm>` | `/Framework:<tfm>` |
+| Target platform | `--arch x64\|x86\|arm64` | `/Platform:x64\|x86\|ARM64` |
+| Enable diagnostics | `--diag <file>` | `/diag:<file>` |
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Test filters" icon="filter" href="/configuration/test-filters">
+    Full filter syntax reference for MSTest, xUnit, and NUnit
+  </Card>
+  <Card title="RunSettings" icon="gear" href="/configuration/runsettings">
+    Configure parallelism, timeouts, and adapter settings
+  </Card>
+  <Card title="Data collectors" icon="chart-bar" href="/extensions/data-collectors">
+    Code coverage, blame dumps, and custom collectors
+  </Card>
+  <Card title="Diagnostics" icon="stethoscope" href="/diagnostics/collecting-logs">
+    Collect logs and diagnose test failures
+  </Card>
+</CardGroup>

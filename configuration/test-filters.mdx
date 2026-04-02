@@ -1,0 +1,219 @@
+---
+title: "Test Filters"
+description: "Selectively run tests using filter expressions with dotnet test and vstest.console.exe."
+keywords: ["test filter", "testcasefilter", "filter expression", "dotnet test", "vstest"]
+---
+
+Test filters let you run a targeted subset of tests without modifying your test code. You pass a filter expression to `dotnet test` via `--filter` or to `vstest.console.exe` via `--testcasefilter`.
+
+<CodeGroup>
+
+```bash dotnet test
+dotnet test --filter <Expression>
+```
+
+```bash vstest.console.exe
+vstest.console.exe --testcasefilter:<Expression>
+```
+
+</CodeGroup>
+
+## Filter expression syntax
+
+An expression follows the pattern:
+
+```
+<property><operator><value>[|&<expression>]
+```
+
+Expressions can be grouped with parentheses:
+
+```
+(Name~MyClass) | (Name~MyClass2)
+```
+
+<Note>
+In vstest 15.1+, an expression with no operator is treated as a `contains` match on `FullyQualifiedName`. For example, `dotnet test --filter xyz` is equivalent to `dotnet test --filter FullyQualifiedName~xyz`.
+</Note>
+
+### Operators
+
+| Operator | Meaning |
+|---|---|
+| `=` | Exact match |
+| `!=` | Exact non-match |
+| `~` | Contains |
+| `!~` | Does not contain |
+
+All value lookups are **case insensitive**.
+
+### Boolean operators
+
+| Operator | Meaning |
+|---|---|
+| `\|` | Boolean OR |
+| `&` | Boolean AND |
+
+### Escape sequences
+
+When your filter value contains characters that have special meaning in the filter syntax, use the following escape sequences:
+
+| Escape sequence | Character |
+|---|---|
+| `\\` | `\` |
+| `\(` | `(` |
+| `\)` | `)` |
+| `\&` | `&` |
+| `\|` | `\|` |
+| `\=` | `=` |
+| `\!` | `!` |
+| `\~` | `~` |
+
+<Tip>
+You can escape filter strings programmatically using `Microsoft.VisualStudio.TestPlatform.ObjectModel.Utilities.FilterHelper.Escape`, available in the `Microsoft.VisualStudio.TestPlatform.ObjectModel` NuGet package.
+</Tip>
+
+## Supported properties per framework
+
+Each test framework exposes a different set of filterable properties:
+
+| Framework | Supported properties |
+|---|---|
+| **MSTest** | `FullyQualifiedName`, `Name`, `ClassName`, `Priority`, `TestCategory` |
+| **xUnit** | `FullyQualifiedName`, `DisplayName`, `Traits` |
+| **NUnit** | `FullyQualifiedName`, `Name`, `Priority`, `TestCategory`, `Category`, `Property` |
+
+## Examples by framework
+
+The examples below use `dotnet test`. If you are using `vstest.console.exe`, replace `--filter` with `--testcasefilter:`.
+
+<Tabs>
+
+<Tab title="MSTest">
+
+Given the following test class:
+
+```csharp
+namespace MSTestNamespace
+{
+    using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+    [TestClass]
+    public class UnitTestClass1
+    {
+        [Priority(2)]
+        [TestMethod]
+        public void TestMethod1() { }
+
+        [TestCategory("CategoryA")]
+        [Priority(3)]
+        [TestMethod]
+        public void TestMethod2() { }
+    }
+}
+```
+
+| Filter expression | What it runs |
+|---|---|
+| `dotnet test --filter Method` | Tests whose `FullyQualifiedName` contains `Method`. (vstest 15.1+) |
+| `dotnet test --filter Name~TestMethod1` | Tests whose name contains `TestMethod1`. |
+| `dotnet test --filter ClassName=MSTestNamespace.UnitTestClass1` | All tests in `MSTestNamespace.UnitTestClass1`. The value must include the namespace — `ClassName=UnitTestClass1` will not match. |
+| `dotnet test --filter FullyQualifiedName!=MSTestNamespace.UnitTestClass1.TestMethod1` | All tests except `MSTestNamespace.UnitTestClass1.TestMethod1`. |
+| `dotnet test --filter TestCategory=CategoryA` | Tests annotated with `[TestCategory("CategoryA")]`. |
+| `dotnet test --filter Priority=3` | Tests annotated with `[Priority(3)]`. Note: `Priority~3` is invalid because `Priority` is an integer, not a string. |
+
+**Using logical operators:**
+
+| Filter expression | What it runs |
+|---|---|
+| `dotnet test --filter "FullyQualifiedName~UnitTestClass1\|TestCategory=CategoryA"` | Tests whose `FullyQualifiedName` contains `UnitTestClass1` **or** whose `TestCategory` is `CategoryA`. |
+| `dotnet test --filter "FullyQualifiedName~UnitTestClass1&TestCategory=CategoryA"` | Tests whose `FullyQualifiedName` contains `UnitTestClass1` **and** whose `TestCategory` is `CategoryA`. |
+| `dotnet test --filter "(FullyQualifiedName~UnitTestClass1&TestCategory=CategoryA)\|Priority=1"` | Tests matching `(UnitTestClass1 AND CategoryA) OR Priority=1`. |
+
+</Tab>
+
+<Tab title="xUnit">
+
+**Filtering by name and fully qualified name:**
+
+| Filter expression | What it runs |
+|---|---|
+| `dotnet test --filter DisplayName=XUnitNamespace.TestClass1.Test1` | Exactly one test: `XUnitNamespace.TestClass1.Test1`. |
+| `dotnet test --filter FullyQualifiedName!=XUnitNamespace.TestClass1.Test1` | All tests except `XUnitNamespace.TestClass1.Test1`. |
+| `dotnet test --filter DisplayName~TestClass1` | Tests whose display name contains `TestClass1`. |
+
+**Filtering by traits:**
+
+xUnit traits are key-value pairs defined with `[Trait]`:
+
+```csharp
+namespace XUnitNamespace
+{
+    public class TestClass1
+    {
+        [Trait("Category", "bvt")]
+        [Trait("Priority", "1")]
+        [Fact]
+        public void foo() { }
+
+        [Trait("Category", "Nightly")]
+        [Trait("Priority", "2")]
+        [Fact]
+        public void bar() { }
+    }
+}
+```
+
+| Filter expression | What it runs |
+|---|---|
+| `dotnet test --filter XUnit` | Tests whose `FullyQualifiedName` contains `XUnit`. (vstest 15.1+) |
+| `dotnet test --filter Category=bvt` | Tests with `[Trait("Category", "bvt")]`. |
+
+**Using logical operators:**
+
+| Filter expression | What it runs |
+|---|---|
+| `dotnet test --filter "FullyQualifiedName~TestClass1\|Category=Nightly"` | Tests whose `FullyQualifiedName` contains `TestClass1` **or** whose `Category` trait is `Nightly`. |
+| `dotnet test --filter "FullyQualifiedName~TestClass1&Category=Nightly"` | Tests whose `FullyQualifiedName` contains `TestClass1` **and** whose `Category` trait is `Nightly`. |
+| `dotnet test --filter "(FullyQualifiedName~TestClass1&Category=Nightly)\|Priority=1"` | Tests matching `(TestClass1 AND Nightly) OR Priority=1`. |
+
+</Tab>
+
+<Tab title="NUnit">
+
+Given the following test class:
+
+```csharp
+namespace NUnitTestNamespace;
+
+public class TestClass
+{
+    [Property("Priority", "1")]
+    [Test]
+    public void Test1() { Assert.Pass(); }
+
+    [Property("Whatever", "SomeValue")]
+    [Test]
+    public void Test2() { Assert.Pass(); }
+
+    [Category("SomeCategory")]
+    [Test]
+    public void Test3() { Assert.Pass(); }
+}
+```
+
+| Filter expression | What it runs |
+|---|---|
+| `dotnet test --filter FullyQualifiedName=NUnitTestNamespace.TestClass.Test1` | Exactly one test: `NUnitTestNamespace.TestClass.Test1`. |
+| `dotnet test --filter Name=Test1` | All tests whose method name equals `Test1`. |
+| `dotnet test --filter Name=TestClass` | All tests within classes named `TestClass`. |
+| `dotnet test --filter Name=NUnitTestNamespace` | All tests within the namespace `NUnitTestNamespace`. |
+| `dotnet test --filter Priority=1` | Tests with the `Priority` property set to `1`. |
+| `dotnet test --filter Whatever=SomeValue` | Tests with the `Whatever` property set to `SomeValue`. |
+| `dotnet test --filter Category=SomeCategory` | Tests with the `SomeCategory` category. You can also use `TestCategory` in the filter. |
+
+Logical operators (`|` and `&`) work the same as for MSTest and xUnit.
+
+</Tab>
+
+</Tabs>

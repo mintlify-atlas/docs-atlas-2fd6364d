@@ -1,0 +1,100 @@
+{
+  "projectType": "framework",
+  "projectName": "VSTest",
+  "projectDescription": "The Visual Studio Test Platform is an open, extensible framework that powers test discovery, execution, data collection, and reporting for .NET projects via vstest.console and dotnet test.",
+  "theme": "aspen",
+  "primaryColor": "#08a8e7",
+  "lightColor": "#cf9b0b",
+  "darkColor": "#fc5124",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "running-tests"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/runsettings",
+              "configuration/test-filters",
+              "configuration/environment-variables"
+            ]
+          },
+          {
+            "group": "Extensions",
+            "pages": [
+              "extensions/test-adapters",
+              "extensions/data-collectors",
+              "extensions/test-loggers"
+            ]
+          },
+          {
+            "group": "Diagnostics & Troubleshooting",
+            "pages": [
+              "diagnostics/collecting-logs",
+              "diagnostics/crash-dumps",
+              "diagnostics/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Architecture",
+        "groups": [
+          {
+            "group": "Platform Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/components",
+              "architecture/communication-protocol"
+            ]
+          },
+          {
+            "group": "Extending VSTest",
+            "pages": [
+              "architecture/writing-adapters",
+              "architecture/writing-data-collectors",
+              "architecture/translation-layer"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Pluggable test adapter model supporting MSTest, xUnit, NUnit, and custom frameworks",
+    "Multi-process architecture with Runner, Testhost, and Datacollector processes",
+    "Data collection extensibility for code coverage, crash dumps, and custom collectors",
+    "Flexible test filtering by name, category, priority, and custom properties",
+    "runsettings XML configuration for fine-grained control of test runs",
+    "Translation Layer API for embedding test execution into IDEs and tools",
+    "Built-in loggers: Console, TRX, HTML with support for CI/CD integrations",
+    "Parallel test execution with configurable CPU usage",
+    "Cross-platform support for .NET and .NET Framework"
+  ],
+  "publicApiSurface": [
+    "ITestDiscoverer.DiscoverTests()",
+    "ITestExecutor.RunTests(IEnumerable<TestCase>, IRunContext, IFrameworkHandle)",
+    "ITestExecutor.RunTests(IEnumerable<string>, IRunContext, IFrameworkHandle)",
+    "ITestExecutor.Cancel()",
+    "IVsTestConsoleWrapper.StartSession()",
+    "IVsTestConsoleWrapper.DiscoverTests(IEnumerable<string>, string, ITestDiscoveryEventsHandler)",
+    "IVsTestConsoleWrapper.RunTests(IEnumerable<string>, string, ITestRunEventsHandler)",
+    "IVsTestConsoleWrapper.RunTests(IEnumerable<TestCase>, string, ITestRunEventsHandler)",
+    "IVsTestConsoleWrapper.CancelTestRun()",
+    "IVsTestConsoleWrapper.AbortTestRun()",
+    "IVsTestConsoleWrapper.EndSession()",
+    "DataCollector.Initialize(XmlElement, DataCollectionEvents, DataCollectionSink, DataCollectionLogger, DataCollectionEnvironmentContext)",
+    "DataCollectionSink.SendFileAsync(DataCollectionContext, string, bool)",
+    "ITestLogger / ITestLoggerWithParameters",
+    "vstest.console.exe CLI",
+    "dotnet test CLI"
+  ]
+}

@@ -1,0 +1,312 @@
+---
+title: "Writing a Data Collector"
+description: "A complete guide for data collector authors: extend DataCollector to observe test execution, collect files, and configure the testhost environment."
+keywords: ["vstest", "data collector", "DataCollector", "ITestExecutionEnvironmentSpecifier", "extensibility", "coverage"]
+---
+
+A data collector runs in a separate process alongside the testhost, observing the test session and test case lifecycle without interfering with test execution. Use data collectors to collect code coverage, screenshots, memory dumps, environment logs, or any other diagnostic data.
+
+## Prerequisites
+
+Create a class library project and reference the ObjectModel package. Data collectors must follow the assembly naming convention `*collector.dll` — VSTest uses this to avoid scanning every DLL.
+
+```xml
+<PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="18.0.0" PrivateAssets="All" />
+```
+
+<Note>
+Data collectors are loaded into the `datacollector.exe` process, which may run under a different CLR than the testhost. Target `netstandard2.0` and avoid test-framework-specific dependencies.
+</Note>
+
+## The DataCollector base class
+
+Extend the abstract `DataCollector` class and decorate it with the two required attributes:
+
+```csharp
+using Microsoft.VisualStudio.TestPlatform.ObjectModel.DataCollection;
+
+[DataCollectorFriendlyName("MyDataCollector")]
+[DataCollectorTypeUri("my://datacollector/v1")]
+public class MyDataCollector : DataCollector
+{
+    private DataCollectionSink _dataSink;
+    private DataCollectionLogger _logger;
+    private DataCollectionEnvironmentContext _context;
+
+    public override void Initialize(
+        System.Xml.XmlElement configurationElement,
+        DataCollectionEvents events,
+        DataCollectionSink dataSink,
+        DataCollectionLogger logger,
+        DataCollectionEnvironmentContext environmentContext)
+    {
+        _dataSink = dataSink;
+        _logger   = logger;
+        _context  = environmentContext;
+
+        events.SessionStart  += OnSessionStart;
+        events.SessionEnd    += OnSessionEnd;
+        events.TestCaseStart += OnTestCaseStart;
+        events.TestCaseEnd   += OnTestCaseEnd;
+    }
+
+    private void OnSessionStart(object sender, SessionStartEventArgs e)
+    {
+        _logger.LogWarning(_context.SessionDataCollectionContext, "Session started");
+    }
+
+    private void OnSessionEnd(object sender, SessionEndEventArgs e)
+    {
+        var reportPath = Path.Combine(AppContext.BaseDirectory, "session-report.txt");
+        File.WriteAllText(reportPath, "Session ended");
+
+        // Attach the file at session level so it appears in the test results.
+        _dataSink.SendFileAsync(_context.SessionDataCollectionContext, reportPath, deleteFile: true);
+    }
+
+    private void OnTestCaseStart(object sender, TestCaseStartEventArgs e)
+    {
+        _logger.LogWarning(_context.SessionDataCollectionContext, $"TestCase started: {e.TestCaseName}");
+    }
+
+    private void OnTestCaseEnd(object sender, TestCaseEndEventArgs e)
+    {
+        // Attach a file to this specific test case.
+        var logPath = Path.Combine(AppContext.BaseDirectory, $"{e.TestCaseName}.log");
+        File.WriteAllText(logPath, $"Outcome: {e.TestOutcome}");
+
+        _dataSink.SendFileAsync(e.Context, logPath, deleteFile: true);
+    }
+}
+```
+
+`DataCollectorFriendlyName` and `DataCollectorTypeUri` uniquely identify the collector in run settings.
+
+## Initialize parameters
+
+<ParamField path="configurationElement" type="System.Xml.XmlElement">
+  The `<Configuration>` XML element from the collector's `runsettings` entry. Use this to read per-run configuration values. May be `null` if no configuration was provided.
+</ParamField>
+
+<ParamField path="events" type="DataCollectionEvents">
+  Provides the event subscriptions for session and test-case lifecycle events. Subscribe to the events you need during `Initialize`.
+</ParamField>
+
+<ParamField path="dataSink" type="DataCollectionSink">
+  Used to send collected files back to the runner as attachments. Files can be attached at session level or test-case level depending on the context passed to `SendFileAsync`.
+</ParamField>
+
+<ParamField path="logger" type="DataCollectionLogger">
+  Used to log errors, warnings, and informational messages. Log output appears in the console logger and in TRX reports.
+</ParamField>
+
+<ParamField path="environmentContext" type="DataCollectionEnvironmentContext">
+  Provides the session-level `DataCollectionContext`. Test-case-level contexts are accessed through the event arguments in `TestCaseStart` and `TestCaseEnd` handlers.
+</ParamField>
+
+## Lifecycle events
+
+Subscribe to any of the following events on `DataCollectionEvents`:
+
+| Event | When raised |
+|---|---|
+| `SessionStart` | After the test session begins, before any tests run. |
+| `SessionEnd` | After all tests complete and the session closes. |
+| `TestCaseStart` | Immediately before each test case begins executing. |
+| `TestCaseEnd` | Immediately after each test case finishes executing. |
+| `TestHostLaunched` | After the testhost process has been initialized. Available from TestPlatform 15.7. |
+
+```csharp
+events.SessionStart    += OnSessionStart;
+events.SessionEnd      += OnSessionEnd;
+events.TestCaseStart   += OnTestCaseStart;
+events.TestCaseEnd     += OnTestCaseEnd;
+events.TestHostLaunched += OnTestHostLaunched;
+```
+
+## DataCollectionSink
+
+`DataCollectionSink` transfers collected files to the runner, which makes them available in the test results and TRX reports.
+
+```csharp
+// Session-level attachment (visible at run level)
+dataSink.SendFileAsync(
+    environmentContext.SessionDataCollectionContext,
+    filePath,
+    deleteFile: true);
+
+// Test-case-level attachment (visible on the individual test result)
+void OnTestCaseEnd(object sender, TestCaseEndEventArgs e)
+{
+    dataSink.SendFileAsync(e.Context, filePath, deleteFile: true);
+}
+```
+
+Setting `deleteFile: true` removes the file from disk after it has been transferred, which avoids leaving temporary files on the agent.
+
+## DataCollectionLogger
+
+Use `DataCollectionLogger` to emit diagnostics that appear in the console and TRX output:
+
+```csharp
+logger.LogError(context, new Exception("Collection failed"));
+logger.LogWarning(context, "Partial data collected — disk almost full");
+```
+
+`LogError` and `LogWarning` both require a `DataCollectionContext` (session or test-case level).
+
+## DataCollectionEnvironmentContext
+
+The environment context provides access to the session-level `DataCollectionContext`:
+
+```csharp
+// In a session event handler:
+_dataSink.SendFileAsync(_context.SessionDataCollectionContext, path, true);
+
+// In a test-case event handler, use the event args context:
+void OnTestCaseStart(object sender, TestCaseStartEventArgs e)
+{
+    // e.Context is the test-case-level DataCollectionContext
+    _dataSink.SendFileAsync(e.Context, path, true);
+}
+```
+
+Files sent with the session context appear as run-level attachments. Files sent with a test-case context appear on the individual test result.
+
+## ITestExecutionEnvironmentSpecifier
+
+If your collector needs to set environment variables in the testhost process (for example, to configure a profiler), implement `ITestExecutionEnvironmentSpecifier`:
+
+```csharp
+[DataCollectorFriendlyName("MyDataCollector")]
+[DataCollectorTypeUri("my://datacollector/v1")]
+public class MyDataCollector : DataCollector, ITestExecutionEnvironmentSpecifier
+{
+    public IEnumerable<KeyValuePair<string, string>> GetTestExecutionEnvironmentVariables()
+    {
+        return new[]
+        {
+            new KeyValuePair<string, string>("PROFILER_PATH", @"C:\profiler\profiler.dll"),
+            new KeyValuePair<string, string>("COLLECT_COVERAGE", "1"),
+        };
+    }
+
+    public override void Initialize(/* ... */) { /* ... */ }
+}
+```
+
+The returned variables are injected into the testhost process environment during bootstrap — before any tests run.
+
+## Reading configuration from runsettings
+
+Provide a `<Configuration>` element inside your collector's `runsettings` entry:
+
+```xml
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="MyDataCollector">
+        <Configuration>
+          <LogFileName>collector-output.txt</LogFileName>
+          <Verbosity>2</Verbosity>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>
+```
+
+Read the values in `Initialize`:
+
+```csharp
+public override void Initialize(
+    XmlElement configurationElement,
+    DataCollectionEvents events,
+    DataCollectionSink dataSink,
+    DataCollectionLogger logger,
+    DataCollectionEnvironmentContext environmentContext)
+{
+    string logFileName = "default.txt";
+    int verbosity = 1;
+
+    if (configurationElement != null)
+    {
+        var logFileNode = configurationElement["LogFileName"];
+        if (logFileNode != null)
+            logFileName = logFileNode.InnerText;
+
+        var verbosityNode = configurationElement["Verbosity"];
+        if (verbosityNode != null)
+            verbosity = int.Parse(verbosityNode.InnerText);
+    }
+
+    // subscribe to events ...
+}
+```
+
+## Using a data collector
+
+<Tabs>
+  <Tab title="CLI switch">
+    ```bash
+    vstest.console.exe MyTests.dll \
+      /collect:"MyDataCollector" \
+      /testadapterpath:"C:\path\to\adapter" \
+      /testadapterpath:"C:\path\to\collector"
+    ```
+  </Tab>
+  <Tab title="RunSettings file">
+    ```bash
+    vstest.console.exe MyTests.dll /settings:my.runsettings
+    ```
+
+    ```xml
+    <RunSettings>
+      <DataCollectionRunSettings>
+        <DataCollectors>
+          <DataCollector friendlyName="MyDataCollector" />
+        </DataCollectors>
+      </DataCollectionRunSettings>
+    </RunSettings>
+    ```
+  </Tab>
+</Tabs>
+
+## Development workflow
+
+<Steps>
+  <Step title="Create a class library">
+    Name the project so it ends with `collector` (for example, `MyFramework.DataCollector`). This satisfies the VSTest naming convention.
+
+    ```bash
+    dotnet new classlib -n MyFramework.DataCollector
+    ```
+  </Step>
+
+  <Step title="Add the ObjectModel reference">
+    ```xml
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel"
+                      Version="18.0.0"
+                      PrivateAssets="All" />
+    ```
+  </Step>
+
+  <Step title="Extend DataCollector">
+    Decorate the class with `[DataCollectorFriendlyName]` and `[DataCollectorTypeUri]`, override `Initialize`, and subscribe to lifecycle events.
+  </Step>
+
+  <Step title="Test locally">
+    Build the collector and reference it from a `.runsettings` file. Run with:
+
+    ```bash
+    vstest.console.exe MyTests.dll /settings:collect.runsettings \
+      /testadapterpath:"bin/Debug/net472"
+    ```
+
+    Check that attachments appear in the output and in the generated `.trx` report.
+  </Step>
+
+  <Step title="Package and distribute">
+    Ship as a NuGet package or as a standalone DLL. The assembly must be discoverable by VSTest — either via `/testadapterpath`, `TestAdaptersPaths` in runsettings, or by placing it in the VSTest `Extensions` folder.
+  </Step>
+</Steps>

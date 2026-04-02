@@ -1,0 +1,689 @@
+---
+title: "Communication Protocol"
+description: "Binary framing, TCP transport, protocol version negotiation, and the complete set of JSON messages exchanged between VSTest components."
+keywords: ["vstest", "protocol", "communication", "TCP", "JSON", "messages", "binary framing"]
+---
+
+VSTest components communicate by passing JSON-serialized messages over TCP. This document describes the wire format, transport model, version negotiation, and the complete set of protocol messages.
+
+## Binary framing
+
+Messages are not sent as raw JSON strings. Each message is framed with a **length prefix** encoded as a 7-bit encoded integer (the same encoding used by .NET's `BinaryWriter.Write(string)` and `BinaryReader.ReadString()`).
+
+The size prefix occupies 1–2 bytes for typical messages. A 1024-byte message looks like this on the wire:
+
+```bash
+128   # first byte of 7-bit encoded length (1024 = 0x400 => two bytes: 0x80 0x08)
+08    # second byte of 7-bit encoded length
+72    # H
+101   # e
+108   # l
+108   # l
+111   # o
+32    #  
+102   # f
+114   # r
+```
+
+In .NET, encoding and decoding are handled automatically:
+
+```csharp
+// Writing a message
+var mem = new MemoryStream();
+var writer = new BinaryWriter(mem);
+writer.Write(jsonString); // writes 7-bit length prefix + UTF-8 bytes
+
+// Reading a message
+var reader = new BinaryReader(mem);
+var length = reader.Read7BitEncodedInt();
+string jsonString = reader.ReadString();
+```
+
+## TCP transport and port assignment
+
+VSTest uses standard .NET TCP client/server sockets. A single **dynamic port** is used for each component pair (client↔runner, runner↔testhost, runner↔datacollector).
+
+The port roles are not fixed:
+
+- **Typical case** — the runner is the TCP server. It opens a dynamic port, then launches the testhost passing the port number as an argument. The testhost connects as the TCP client.
+- **Remote execution** — for running tests on a remote device, it is preferable to make the testhost the TCP server (it opens a predetermined port on the device). The runner then connects to it as the TCP client. This makes firewall configuration on the test device predictable.
+
+## Message format
+
+Every message is a JSON object with two fields:
+
+```json
+{
+    "MessageType": "<string>",
+    "Payload": <any>
+}
+```
+
+Messages exchanged after protocol version 1 also include a `Version` field:
+
+```json
+{
+    "Version": 7,
+    "MessageType": "<string>",
+    "Payload": <any>
+}
+```
+
+The `Payload` type depends on `MessageType`. It may be `null`, an integer, a string, an array, or a complex object.
+
+## Protocol version negotiation
+
+A single integer represents the entire set of capabilities a component supports. Each version is a strict superset of the previous one — there are no granular feature flags.
+
+Handshake rules:
+- The **left side** sends a `ProtocolVersion` request with its maximum supported version.
+- The **right side** responds with the agreed version (the minimum of the two maxima).
+- The agreed version is then used as the ceiling for any **downstream** handshake. If client↔runner agree on version 6, the runner must send 6 (not its own maximum of 9) to the testhost.
+
+<Note>
+The `ProtocolVersion` request was introduced in TestPlatform 16.0.0. Testhosts older than this version are handled by scanning the assembly and skipping the handshake, defaulting to version 0.
+</Note>
+
+### Version history
+
+| Version | What was added |
+|---|---|
+| 0 | Original base protocol. Used during negotiation before version is agreed. |
+| 1 | Added `Version` field to the message envelope. |
+| 2 | Changed serialization from a generic property-bag format to explicit typed properties. |
+| 3 | Added `AttachDebugger` message. |
+| 4 | Corrected version 3's serialization (it mistakenly used v1 bag format). Right side should avoid negotiating version 3 and downgrade to 2. |
+| 5 | Unknown / internal. |
+| 6 | Added `Abort` and `Cancel` with handlers that report completion status. Added `PartiallyDiscoveredSources` and `NotDiscoveredSources` to discovery payloads. |
+| 7 | Added `SkippedDiscoveredSources` to `DiscoveryCompletePayload`. |
+
+## Protocol messages
+
+<AccordionGroup>
+  <Accordion title="Lifecycle">
+
+### ProtocolVersion
+
+Sent as the first request from client to runner, and from runner to testhost.
+
+**Request:**
+```json
+{
+    "MessageType": "ProtocolVersion",
+    "Payload": 7
+}
+```
+
+**Response:**
+```json
+{
+    "MessageType": "ProtocolVersion",
+    "Payload": 7
+}
+```
+
+---
+
+### TestSession.Message
+
+Sent by testhost or runner to the upstream component to report a diagnostic message with a severity level. The upstream component should not parse the content or use it for flow control.
+
+```csharp
+public class TestMessagePayload
+{
+    public TestMessageLevel MessageLevel { get; set; }
+    public string? Message { get; set; }
+}
+
+public enum TestMessageLevel
+{
+    Informational = 0,
+    Warning = 1,
+    Error = 2
+}
+```
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestSession.Message",
+    "Payload": {
+        "MessageLevel": 0,
+        "Message": "Logging TestHost Diagnostics in file: C:\\logs\\log.host.txt"
+    }
+}
+```
+
+  </Accordion>
+  <Accordion title="Session">
+
+### TestSession.Connected
+
+Sent by the runner immediately after it starts and connects to the client's port. This is the handshake that tells the client the runner is ready.
+
+```mermaid
+sequenceDiagram
+participant c as Client<br>(Visual Studio)
+participant r as Runner<br>(vstest.console.exe)
+c->>r:   Run vstest.console -port X
+r->>r:   Connect to port X
+r->>c:   TestSession.Connected
+```
+
+**Payload:** `null`
+
+```json
+{
+    "MessageType": "TestSession.Connected",
+    "Payload": null
+}
+```
+
+---
+
+### TestSession.Terminate
+
+Sent by the client to the runner (or by the runner to the testhost) to request a clean shutdown. Termination is confirmed by observing the process exit event.
+
+```mermaid
+sequenceDiagram
+participant c as Client<br>(Visual Studio)
+participant r as Runner<br>(vstest.console.exe)
+c->>r:   TestSession.Terminate
+r-->>c:  Process exited
+```
+
+**Request payload:** `null`
+
+```json
+{
+    "MessageType": "TestSession.Terminate",
+    "Payload": null
+}
+```
+
+**Response:** The process exits. No protocol response message is sent.
+
+  </Accordion>
+  <Accordion title="Discovery">
+
+### Discovery workflow
+
+The full discovery sequence:
+
+```mermaid
+sequenceDiagram
+participant c as Client<br>(Visual Studio)
+participant r as Runner<br>(vstest.console.exe)
+participant t as Testhost<br>(testhost.exe)
+Note over c,r: Start session and negotiate version
+c->>r:   (optional) Extensions.Initialize
+c->>+r:  TestDiscovery.Start
+r->>t:   Run testhost -port Y
+t->>t:   Connect to port Y
+t-->r:   Runner detects connection
+r->>t:   ProtocolVersion
+t->>r:   ProtocolVersion
+r->>t:   (optional) TestDiscovery.Initialize
+r->>+t:  TestDiscovery.Start
+t-->>r:  TestDiscovery.TestFound
+r-->>c:  TestDiscovery.TestFound
+t-->>r:  TestDiscovery.TestFound
+t->>-r:   TestDiscovery.Completed
+r->>t:   TestSession.Terminate
+t-->>r:  Process exited
+r->>-c:   TestDiscovery.Completed
+```
+
+---
+
+### Extensions.Initialize (Runner)
+
+Optional. Sent by the client to the runner before starting discovery or execution. The runner forwards appropriate extensions to the testhost.
+
+```csharp
+IEnumerable<string> extensions // Full paths to extension DLLs
+```
+
+```json
+{
+    "Version": 7,
+    "MessageType": "Extensions.Initialize",
+    "Payload": [
+        "C:\\PROGRAM FILES\\...\\Microsoft.VisualStudio.TestPlatform.MSTest.TestAdapter.dll"
+    ]
+}
+```
+
+**Response:** None.
+
+---
+
+### TestDiscovery.Start (Runner → Client)
+
+Sent by the client to the runner. Contains the test sources and settings. The runner may split the sources across multiple testhosts.
+
+```csharp
+public class DiscoveryRequestPayload
+{
+    public IEnumerable<string>? Sources { get; set; }
+    public string? RunSettings { get; set; }
+    public TestPlatformOptions? TestPlatformOptions { get; set; }
+    public TestSessionInfo? TestSessionInfo { get; set; }
+}
+```
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestDiscovery.Start",
+    "Payload": {
+        "Sources": [
+            "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll"
+        ],
+        "RunSettings": "<RunSettings></RunSettings>",
+        "TestPlatformOptions": {
+            "TestCaseFilter": null,
+            "FilterOptions": null,
+            "CollectMetrics": true,
+            "SkipDefaultAdapters": false
+        },
+        "TestSessionInfo": null
+    }
+}
+```
+
+**Response:** `TestDiscovery.Completed` (see below).
+
+---
+
+### TestDiscovery.Initialize (Testhost)
+
+Optional. Sent by the runner to the testhost before `TestDiscovery.Start`. Lists extension DLLs to pre-load.
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestDiscovery.Initialize",
+    "Payload": [
+        "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\Microsoft.VisualStudio.TestPlatform.MSTest.TestAdapter.dll"
+    ]
+}
+```
+
+**Response:** None.
+
+---
+
+### TestDiscovery.Start (Runner → Testhost)
+
+Sent by the runner to the testhost. Contains the adapter-to-source mapping and discovery settings.
+
+```csharp
+public class DiscoveryCriteria
+{
+    public string? Package { get; set; }
+    public Dictionary<string, IEnumerable<string>> AdapterSourceMap { get; private set; }
+    public long FrequencyOfDiscoveredTestsEvent { get; private set; }
+    public TimeSpan DiscoveredTestEventTimeout { get; private set; }
+    public string? RunSettings { get; private set; }
+    public string? TestCaseFilter { get; set; }
+    public TestSessionInfo? TestSessionInfo { get; set; }
+}
+```
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestDiscovery.Start",
+    "Payload": {
+        "Package": null,
+        "AdapterSourceMap": {
+            "_none_": [
+                "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll"
+            ]
+        },
+        "FrequencyOfDiscoveredTestsEvent": 10,
+        "DiscoveredTestEventTimeout": "00:00:01.5000000",
+        "RunSettings": "<RunSettings></RunSettings>",
+        "TestCaseFilter": null,
+        "TestSessionInfo": null
+    }
+}
+```
+
+---
+
+### TestDiscovery.TestFound (notification)
+
+Sent in batches from testhost to runner, and from runner to client, as tests are discovered. The final `TestDiscovery.Completed` response does not include all previously found tests — clients must accumulate these notifications.
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestDiscovery.TestFound",
+    "Payload": [
+        {
+            "Id": "cfa76bee-59fb-2133-3c23-9693a1078027",
+            "FullyQualifiedName": "MSTest1.UnitTest1.TestMethod1",
+            "DisplayName": "TestMethod1",
+            "ExecutorUri": "executor://MSTestAdapter/v2",
+            "Source": "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll",
+            "CodeFilePath": null,
+            "LineNumber": -1,
+            "Properties": [
+                {
+                    "Key": {
+                        "Id": "MSTestDiscoverer.TestClassName",
+                        "Label": "ClassName",
+                        "Category": "",
+                        "Description": "",
+                        "Attributes": 1,
+                        "ValueType": "System.String"
+                    },
+                    "Value": "MSTest1.UnitTest1"
+                }
+            ]
+        }
+    ]
+}
+```
+
+---
+
+### TestDiscovery.Completed
+
+Sent by testhost to runner (and runner to client) when all discovery is done.
+
+```csharp
+public class DiscoveryCompletePayload
+{
+    public long TotalTests { get; set; }
+    public IEnumerable<TestCase>? LastDiscoveredTests { get; set; }
+    public bool IsAborted { get; set; }
+    public IDictionary<string, object>? Metrics { get; set; }
+    public IList<string>? FullyDiscoveredSources { get; set; }
+    public IList<string>? PartiallyDiscoveredSources { get; set; } // since v6
+    public IList<string>? SkippedDiscoverySources { get; set; }    // since v7
+    public IList<string>? NotDiscoveredSources { get; set; }       // since v6
+    public Dictionary<string, HashSet<string>>? DiscoveredExtensions { get; set; }
+}
+```
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestDiscovery.Completed",
+    "Payload": {
+        "TotalTests": 3,
+        "LastDiscoveredTests": null,
+        "IsAborted": false,
+        "FullyDiscoveredSources": [
+            "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll"
+        ],
+        "PartiallyDiscoveredSources": [],
+        "NotDiscoveredSources": [],
+        "SkippedDiscoverySources": []
+    }
+}
+```
+
+  </Accordion>
+  <Accordion title="Execution">
+
+### Execution workflow
+
+The full execution sequence (custom testhost launcher / debug mode shown):
+
+```mermaid
+sequenceDiagram
+participant c as Client<br>(Visual Studio)
+participant r as Runner<br>(vstest.console.exe)
+participant t as Testhost<br>(testhost.exe)
+Note over c,r: Start session and negotiate version
+c->>r:   (optional) Extensions.Initialize
+c->>+r:  TestExecution.GetTestRunnerProcessStartInfoForRunSelected
+r->>t:   Run testhost -port Y
+t->>t:   Connect to port Y
+t-->r:   Runner detects connection
+r->>t:   ProtocolVersion
+t->>r:   ProtocolVersion
+r->>t:   (optional) TestExecution.Initialize
+r->>+t:  TestExecution.StartWithTests
+t->>r:   TestExecution.AttachDebugger
+r->>c:   TestExecution.AttachDebugger
+r->>c:   TestExecution.EditorAttachDebugger2
+c->>r:   TestExecution.EditorAttachDebuggerCallback
+r->>t:   TestExecution.AttachDebuggerCallback
+t-->>r:  TestExecution.StatsChange
+r-->>c:  TestExecution.StatsChange
+t-->>r:  TestExecution.StatsChange
+t->>-r:  TestExecution.Completed
+r->>t:   TestSession.Terminate
+t-->>r:  Process exited
+r-->>c:  TestExecution.StatsChange
+r->>-c:  TestExecution.Completed
+```
+
+---
+
+### TestExecution.RunAllWithDefaultHost / RunSelectedWithDefaultHost / GetTestRunnerProcessStartInfoForRunAll / GetTestRunnerProcessStartInfoForRunSelected
+
+All four run-initiation messages share the same payload type:
+
+```csharp
+public class TestRunRequestPayload
+{
+    public List<string>? Sources { get; set; }       // used by RunAll variants
+    public List<TestCase>? TestCases { get; set; }   // used by RunSelected variants
+    public string? RunSettings { get; set; }
+    public bool KeepAlive { get; set; }
+    public bool DebuggingEnabled { get; set; }
+    public TestPlatformOptions? TestPlatformOptions { get; set; }
+    public TestSessionInfo? TestSessionInfo { get; set; }
+}
+```
+
+```json
+{
+   "Version": 7,
+   "MessageType": "TestExecution.GetTestRunnerProcessStartInfoForRunSelected",
+   "Payload": {
+      "Sources": null,
+      "TestCases": [
+         {
+            "Id": "cfa76bee-59fb-2133-3c23-9693a1078027",
+            "FullyQualifiedName": "MSTest1.UnitTest1.TestMethod1",
+            "DisplayName": "TestMethod1",
+            "ExecutorUri": "executor://MSTestAdapter/v2",
+            "Source": "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll",
+            "CodeFilePath": null,
+            "LineNumber": -1,
+            "Properties": []
+         }
+      ],
+      "RunSettings": "<RunSettings></RunSettings>",
+      "KeepAlive": false,
+      "DebuggingEnabled": true,
+      "TestPlatformOptions": {
+         "TestCaseFilter": null,
+         "FilterOptions": null,
+         "CollectMetrics": true,
+         "SkipDefaultAdapters": false
+      },
+      "TestSessionInfo": null
+   }
+}
+```
+
+**Response:** `TestExecution.Completed` (see below).
+
+---
+
+### TestExecution.Initialize (Runner → Testhost)
+
+Optional. Lists extension DLLs to pre-load in the testhost before execution begins.
+
+```json
+{
+   "Version": 7,
+   "MessageType": "TestExecution.Initialize",
+   "Payload": [
+      "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\Microsoft.VisualStudio.TestPlatform.MSTest.TestAdapter.dll"
+   ]
+}
+```
+
+**Response:** None.
+
+---
+
+### TestExecution.StartWithTests / TestExecution.StartWithSources (Runner → Testhost)
+
+`StartWithTests` is used when a specific list of `TestCase` objects is available (typical IDE scenario). `StartWithSources` is used when only source paths are available (typical CLI scenario).
+
+**StartWithTests payload:**
+```csharp
+public class TestRunCriteriaWithTests
+{
+    public IEnumerable<TestCase> Tests { get; private set; }
+    public string? RunSettings { get; private set; }
+    public TestExecutionContext TestExecutionContext { get; set; }
+    public string? Package { get; private set; }
+}
+```
+
+```json
+{
+   "Version": 7,
+   "MessageType": "TestExecution.StartWithTests",
+   "Payload": {
+      "Tests": [
+         {
+            "Id": "cfa76bee-59fb-2133-3c23-9693a1078027",
+            "FullyQualifiedName": "MSTest1.UnitTest1.TestMethod1",
+            "DisplayName": "TestMethod1",
+            "ExecutorUri": "executor://MSTestAdapter/v2",
+            "Source": "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll",
+            "CodeFilePath": null,
+            "LineNumber": -1,
+            "Properties": []
+         }
+      ],
+      "RunSettings": "<RunSettings></RunSettings>",
+      "TestExecutionContext": {
+         "FrequencyOfRunStatsChangeEvent": 2,
+         "RunStatsChangeEventTimeout": "00:00:01.5000000",
+         "InIsolation": false,
+         "KeepAlive": false,
+         "AreTestCaseLevelEventsRequired": false,
+         "IsDebug": true,
+         "TestCaseFilter": null,
+         "FilterOptions": null
+      },
+      "Package": null
+   }
+}
+```
+
+---
+
+### TestExecution.StatsChange (notification)
+
+Sent in batches from testhost to runner, and from runner to client, as test results become available.
+
+```csharp
+public class TestRunChangedEventArgs : EventArgs
+{
+    public IEnumerable<TestResult>? NewTestResults { get; private set; }
+    public ITestRunStatistics? TestRunStatistics { get; private set; }
+    public IEnumerable<TestCase>? ActiveTests { get; private set; }
+}
+```
+
+```json
+{
+    "Version": 7,
+    "MessageType": "TestExecution.StatsChange",
+    "Payload": {
+        "NewTestResults": [
+            {
+                "TestCase": {
+                    "Id": "66367201-6976-c7c2-37ef-ac9e96858025",
+                    "FullyQualifiedName": "MSTest1.UnitTest1.TestMethod2",
+                    "DisplayName": "TestMethod2",
+                    "ExecutorUri": "executor://MSTestAdapter/v2",
+                    "Source": "S:\\p\\vstest\\playground\\MSTest1\\bin\\Debug\\net472\\MSTest1.dll",
+                    "CodeFilePath": null,
+                    "LineNumber": -1,
+                    "Properties": []
+                },
+                "Attachments": [],
+                "Outcome": 1,
+                "ErrorMessage": null,
+                "ErrorStackTrace": null,
+                "DisplayName": null,
+                "Messages": [],
+                "Duration": "00:00:00.0000401",
+                "StartTime": "2022-10-20T07:22:58.0857669+02:00",
+                "EndTime": "2022-10-20T07:22:58.0857669+02:00",
+                "Properties": []
+            }
+        ],
+        "TestRunStatistics": {
+            "ExecutedTests": 2,
+            "Stats": {
+                "Passed": 2
+            }
+        },
+        "ActiveTests": []
+    }
+}
+```
+
+---
+
+### TestExecution.Completed
+
+Sent by testhost to runner, and runner to client, when execution is complete.
+
+```csharp
+public class TestRunCompletePayload
+{
+    public TestRunCompleteEventArgs? TestRunCompleteArgs { get; set; }
+    public TestRunChangedEventArgs? LastRunTests { get; set; }
+    public ICollection<AttachmentSet>? RunAttachments { get; set; }
+    public ICollection<string>? ExecutorUris { get; set; }
+}
+```
+
+```json
+{
+   "Version": 7,
+   "MessageType": "TestExecution.Completed",
+   "Payload": {
+      "TestRunCompleteArgs": {
+         "TestRunStatistics": {
+            "ExecutedTests": 3,
+            "Stats": {
+               "Passed": 3
+            }
+         },
+         "IsCanceled": false,
+         "IsAborted": false,
+         "Error": null,
+         "AttachmentSets": [],
+         "InvokedDataCollectors": [],
+         "ElapsedTimeInRunningTests": "00:00:00.5860000"
+      },
+      "LastRunTests": null,
+      "RunAttachments": [],
+      "ExecutorUris": [
+         "executor://mstestadapter/v2"
+      ]
+   }
+}
+```
+
+  </Accordion>
+</AccordionGroup>

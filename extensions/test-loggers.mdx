@@ -1,0 +1,354 @@
+---
+title: "Test Loggers"
+description: "Control how VSTest reports test results — to the console, TRX files, HTML reports, or any CI/CD service."
+keywords: ["test logger", "ITestLogger", "TRX", "console logger", "HTML logger", "custom logger"]
+---
+
+A test logger is a VSTest extension that receives test run events and decides what to do with them — print to the console, write a file, post results to a CI service, and so on. Multiple loggers can be active simultaneously during a single test run.
+
+## Available loggers
+
+| Logger | NuGet Package | Scenario |
+|--------|---------------|----------|
+| Console | Built-in | Local development, CI output |
+| TRX | Built-in | Visual Studio Test Results File, Azure DevOps |
+| HTML | Built-in | Standalone HTML report |
+| xUnit XML | [XunitXml.TestLogger](https://www.nuget.org/packages/XunitXml.TestLogger) | xUnit-compatible XML output |
+| NUnit XML | [NUnitXml.TestLogger](https://www.nuget.org/packages/NUnitXml.TestLogger) | NUnit-compatible XML output |
+| JUnit XML | [JUnitXml.TestLogger](https://www.nuget.org/packages/JUnitXml.TestLogger) | JUnit-compatible XML (Maven, Jenkins) |
+| AppVeyor | [AppVeyor.TestLogger](https://www.nuget.org/packages/AppVeyor.TestLogger) | AppVeyor CI |
+| Azure Pipelines | [AzurePipelines.TestLogger](https://www.nuget.org/packages/AzurePipelines.TestLogger) | Azure DevOps Pipelines |
+| GitHub Actions | [GitHubActionsTestLogger](https://www.nuget.org/packages/GitHubActionsTestLogger) | GitHub Actions |
+| TeamCity | [TeamCity.VSTest.TestAdapter](https://www.nuget.org/packages/TeamCity.VSTest.TestAdapter) | TeamCity |
+
+## Built-in loggers
+
+<Tabs>
+  <Tab title="Console">
+    The Console logger is the default logger. It prints test results to the terminal as they arrive.
+
+    ### Syntax
+
+    <CodeGroup>
+
+    ```bash dotnet test
+    dotnet test Tests.csproj --logger:"console[;verbosity=<level>]"
+    ```
+
+    ```bash vstest.console.exe
+    vstest.console.exe Tests.dll /logger:"console[;verbosity=<level>]"
+    ```
+
+    </CodeGroup>
+
+    The default verbosity for `dotnet test` is `minimal`. The default for `vstest.console.exe` is `normal`.
+
+    ### Verbosity levels
+
+    | Level | What you see |
+    |-------|-------------|
+    | `quiet` | Test run summary only (pass/fail counts) |
+    | `minimal` | Summary plus any failed tests |
+    | `normal` | All test results with pass/fail indicators |
+    | `detailed` | All results plus test output, messages, and stack traces |
+
+    ### Examples
+
+    <CodeGroup>
+
+    ```bash dotnet test
+    dotnet test Tests.csproj --logger:"console;verbosity=detailed"
+
+    # Short form using -v / --verbosity
+    dotnet test Tests.csproj -v normal
+    ```
+
+    ```bash vstest.console.exe
+    vstest.console.exe Tests.dll /logger:"console;verbosity=normal"
+    ```
+
+    </CodeGroup>
+  </Tab>
+
+  <Tab title="TRX">
+    The TRX logger writes results to a Visual Studio Test Results (`.trx`) XML file. TRX files are consumed by Visual Studio, Azure DevOps, and other tools.
+
+    ### Syntax
+
+    <CodeGroup>
+
+    ```bash dotnet test
+    dotnet test Tests.csproj --logger:"trx[;LogFileName=<path>]"
+    ```
+
+    ```bash vstest.console.exe
+    vstest.console.exe Tests.dll /logger:"trx[;LogFileName=<path>]"
+    ```
+
+    </CodeGroup>
+
+    `LogFileName` is optional. When omitted, VSTest generates a unique filename in the `TestResults` directory under your current working directory.
+
+    `LogFileName` can be:
+    - **Absolute**: `C:\Results\run.trx`
+    - **Relative to `TestResults\`**: `ci\run.trx` → `<cwd>\TestResults\ci\run.trx`
+
+    ### Examples
+
+    Assuming the working directory is `C:\Projects\MyApp`:
+
+    <CodeGroup>
+
+    ```bash dotnet test — auto filename
+    dotnet test Tests.csproj --logger:trx
+    # Output: C:\Projects\MyApp\TestResults\<guid>.trx
+    ```
+
+    ```bash dotnet test — relative path
+    dotnet test Tests.csproj --logger:"trx;LogFileName=ci\results.trx"
+    # Output: C:\Projects\MyApp\TestResults\ci\results.trx
+    ```
+
+    ```bash vstest.console.exe — absolute path
+    vstest.console.exe Tests.dll /logger:"trx;LogFileName=C:\temp\results.trx"
+    # Output: C:\temp\results.trx
+    ```
+
+    </CodeGroup>
+  </Tab>
+
+  <Tab title="HTML">
+    The HTML logger writes results to a self-contained HTML file suitable for sharing or archiving.
+
+    ### Syntax
+
+    <CodeGroup>
+
+    ```bash dotnet test
+    dotnet test Tests.csproj --logger:"html[;LogFileName=<path>]"
+    ```
+
+    ```bash vstest.console.exe
+    vstest.console.exe Tests.dll /logger:"html[;LogFileName=<path>]"
+    ```
+
+    </CodeGroup>
+
+    `LogFileName` follows the same rules as the TRX logger — omit it for an auto-generated name under `TestResults\`, or provide an absolute or relative path.
+
+    ### Examples
+
+    Assuming the working directory is `C:\Projects\MyApp`:
+
+    <CodeGroup>
+
+    ```bash dotnet test — auto filename
+    dotnet test Tests.csproj --logger:html
+    # Output: C:\Projects\MyApp\TestResults\<guid>.html
+    ```
+
+    ```bash vstest.console.exe — relative path
+    vstest.console.exe Tests.dll /logger:"html;LogFileName=report\results.html"
+    # Output: C:\Projects\MyApp\TestResults\report\results.html
+    ```
+
+    ```bash vstest.console.exe — absolute path
+    vstest.console.exe Tests.dll /logger:"html;LogFileName=C:\temp\results.html"
+    # Output: C:\temp\results.html
+    ```
+
+    </CodeGroup>
+  </Tab>
+</Tabs>
+
+## Enabling a logger
+
+Pass `/logger` (vstest.console.exe) or `--logger` (dotnet test) with the logger's `FriendlyName` or `LoggerUri`:
+
+<CodeGroup>
+
+```bash dotnet test
+dotnet test Tests.csproj --logger:trx
+dotnet test Tests.csproj --logger:mylogger
+```
+
+```bash vstest.console.exe
+vstest.console.exe Tests.dll /logger:trx
+vstest.console.exe Tests.dll /logger:mylogger
+```
+
+</CodeGroup>
+
+You can activate multiple loggers in one command by repeating the flag:
+
+<CodeGroup>
+
+```bash dotnet test
+dotnet test Tests.csproj --logger:trx --logger:"console;verbosity=minimal"
+```
+
+```bash vstest.console.exe
+vstest.console.exe Tests.dll /logger:trx /logger:"console;verbosity=minimal"
+```
+
+</CodeGroup>
+
+## Passing logger parameters
+
+Append parameters as semicolon-separated `Key=Value` pairs after the logger name:
+
+<CodeGroup>
+
+```bash dotnet test
+dotnet test Tests.csproj --logger:"mylogger;Setting=Value;AnotherSetting=AnotherValue"
+```
+
+```bash vstest.console.exe
+vstest.console.exe Tests.dll /logger:"mylogger;Setting=Value;AnotherSetting=AnotherValue"
+```
+
+</CodeGroup>
+
+The logger receives these parameters in its `Initialize(TestLoggerEvents, Dictionary<string, string?>)` method (see [ITestLoggerWithParameters](#itestloggerwithparameters) below).
+
+## Creating a custom logger
+
+### Interfaces
+
+VSTest provides two logger interfaces in `Microsoft.VisualStudio.TestPlatform.ObjectModel.Client`:
+
+```csharp
+// Basic logger — receives a test run directory path
+public interface ITestLogger
+{
+    /// <summary>
+    /// Initializes the Test Logger.
+    /// </summary>
+    /// <param name="events">Events that can be registered for.</param>
+    /// <param name="testRunDirectory">Test Run Directory</param>
+    void Initialize(TestLoggerEvents events, string testRunDirectory);
+}
+```
+
+```csharp
+// Extended logger — receives the full parameter dictionary
+public interface ITestLoggerWithParameters : ITestLogger
+{
+    /// <summary>
+    /// Initializes the Test Logger with given parameters.
+    /// </summary>
+    /// <param name="events">Events that can be registered for.</param>
+    /// <param name="parameters">Collection of parameters</param>
+    void Initialize(TestLoggerEvents events, Dictionary<string, string?> parameters);
+}
+```
+
+Use `ITestLoggerWithParameters` if your logger accepts user-supplied parameters (for example, a file path or verbosity setting). VSTest will call the `Initialize(events, parameters)` overload when parameters are present.
+
+The `TestLoggerEvents` object exposes these events:
+
+| Event | When raised |
+|-------|-------------|
+| `TestRunStart` | The test run has started |
+| `TestRunMessage` | A diagnostic message from the test platform |
+| `TestResult` | A single test has completed (pass, fail, or skip) |
+| `TestRunComplete` | All tests have finished |
+| `DiscoveryStart` | Test discovery has started |
+| `DiscoveryMessage` | A diagnostic message during discovery |
+| `DiscoveredTests` | A batch of tests has been discovered |
+| `DiscoveryComplete` | Discovery has finished |
+
+### Writing a logger
+
+<Steps>
+  <Step title="Create a class library project">
+    Add a NuGet reference to `Microsoft.TestPlatform.ObjectModel`:
+
+    ```xml
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="17.*" />
+    ```
+
+    Name the output assembly so it ends in `.testlogger.dll`, for example `MyReport.testlogger.dll`.
+  </Step>
+
+  <Step title="Implement ITestLoggerWithParameters">
+    ```csharp
+    using System.Collections.Generic;
+    using Microsoft.VisualStudio.TestPlatform.ObjectModel;
+    using Microsoft.VisualStudio.TestPlatform.ObjectModel.Client;
+    using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
+
+    [FriendlyName("myreport")]
+    [ExtensionUri("logger://MyCompany/MyReport/1.0")]
+    public class MyReportLogger : ITestLoggerWithParameters
+    {
+        private string _outputPath = "TestResults\\report.txt";
+
+        // Called when no parameters are provided
+        public void Initialize(TestLoggerEvents events, string testRunDirectory)
+        {
+            _outputPath = Path.Combine(testRunDirectory, "report.txt");
+            RegisterEvents(events);
+        }
+
+        // Called when parameters are provided; overrides the basic Initialize
+        public void Initialize(TestLoggerEvents events, Dictionary<string, string?> parameters)
+        {
+            if (parameters.TryGetValue("LogFileName", out var path) && path != null)
+                _outputPath = path;
+
+            RegisterEvents(events);
+        }
+
+        private void RegisterEvents(TestLoggerEvents events)
+        {
+            events.TestResult      += OnTestResult;
+            events.TestRunComplete += OnTestRunComplete;
+        }
+
+        private void OnTestResult(object? sender, TestResultEventArgs e)
+        {
+            var line = $"[{e.Result.Outcome}] {e.Result.TestCase.FullyQualifiedName}";
+            File.AppendAllText(_outputPath, line + Environment.NewLine);
+        }
+
+        private void OnTestRunComplete(object? sender, TestRunCompleteEventArgs e)
+        {
+            File.AppendAllText(_outputPath,
+                $"Run complete. Passed: {e.TestRunStatistics?[TestOutcome.Passed]} " +
+                $"Failed: {e.TestRunStatistics?[TestOutcome.Failed]}{Environment.NewLine}");
+        }
+    }
+    ```
+  </Step>
+
+  <Step title="Deploy the logger">
+    The logger assembly must be discoverable by VSTest. The recommended approach is a NuGet package that copies the `.testlogger.dll` to the test project's build output directory.
+
+    Alternatively, place the assembly in the `Extensions` folder next to `vstest.console.exe`, or use `/testadapterpath` to point VSTest at any directory.
+  </Step>
+
+  <Step title="Run with your logger">
+    <CodeGroup>
+
+    ```bash dotnet test
+    dotnet test Tests.csproj --logger:"myreport;LogFileName=C:\out\report.txt"
+    ```
+
+    ```bash vstest.console.exe
+    vstest.console.exe Tests.dll /logger:"myreport;LogFileName=C:\out\report.txt"
+    ```
+
+    </CodeGroup>
+  </Step>
+</Steps>
+
+## Naming convention
+
+<Note>
+Your logger assembly **must** end in `.testlogger.dll` (for example, `MyReport.testlogger.dll`). VSTest uses this suffix when scanning directories for loggers. Assemblies that don't match are skipped.
+</Note>
+
+<Info>
+In version 15.0, loggers were also discovered from `*.testadapter.dll`. This fallback was removed in later versions — use the `.testlogger.dll` suffix for all new loggers.
+</Info>
